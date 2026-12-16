@@ -1,0 +1,18 @@
+# Internal tools and ERP exports
+/ingestion/
+/marg-extraction/
+
+# Local source data and derived artifacts
+/data/
+/august-2026-rag-bengaluru/
+/*.csv
+*.mbk
+*.b12
+*.faiss
+.env
+.env.*
+!.env.example
+/ca.pem
+.venv/
+__pycache__/
+*.pyc
