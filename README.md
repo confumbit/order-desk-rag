@@ -51,8 +51,6 @@ The [demo](retrieval/demo.py) shows how a strength match promotes the correct pr
 
 For a published Aiven snapshot, install `retrieval/live-requirements.txt` as well and provide an approved `.env` with `RAG_RETRIEVAL_DATABASE_URL`, `RAG_ANALYTICS_DATABASE_URL` and the server CA in `ca.pem`. The [operations guide](docs/operations.md#live-retrieval) covers read-only setup and cached query vectors. Private ingestion and ERP build tools are excluded from this checkout.
 
-Use the [roadmap](plan/roadmap.md) as the starting point for work and the single source of progress. Consult the architecture for design decisions.
-
 ## Architecture
 
 ```mermaid
@@ -80,11 +78,11 @@ flowchart TD
   L --> I
 ```
 
-The [architecture](plan/architecture.md) describes the two tools, evidence checks and request limits.
+The [operations guide](docs/operations.md#local-question-api) describes the API settings and request limits.
 
 ## Assistant evaluation
 
-In the [earlier 30-question synthetic baseline](evaluation/README.md#synthetic-v3-results), all five sales checks passed. Nine of 20 chat questions produced cited answers, with 84.1% mean Ragas faithfulness on those nine. Evaluation of the revised routing is tracked in the [roadmap](plan/roadmap.md#phase-3-evaluate-the-revised-assistant).
+In the [earlier 30-question synthetic baseline](evaluation/README.md#synthetic-v3-results), all five sales checks passed. Nine of 20 chat questions produced cited answers, with 84.1% mean Ragas faithfulness on those nine. See the [active live evaluation methodology](evaluation/README.md#active-live-ragas-evaluation) for the revised assistant.
 
 ## Retrieval benchmark
 
@@ -141,11 +139,10 @@ The 12 SKU probes are a separate diagnostic. Their labels share annotations with
 - [api.py](api.py) — synchronous `POST /ask` and bounded tool selection
 - [tools/](tools/) — [live PostgreSQL analytics and conversation tools](docs/operations.md#tool-calls)
 - [evaluation/](evaluation/) — benchmark and scoring
-- [plan/](plan/) — design and migration plans
 - [Operations guide](docs/operations.md) — local setup, restricted data handling, database checks and Python usage
 
 ## Boundaries
 
 Private source files and credentials are excluded from shared examples. Reviewed passages require explicit privacy approval for external embedding. The project covers one observed month. Published outcomes describe the last supported state for each request and product. An out-of-stock outcome reflects a reported shortage in the conversation. The assistant cannot infer current stock or attribute POS sales to WhatsApp from those outcomes.
 
-The dispatcher uses `execute_sql` for structured totals and rankings and `retrieve_conversations` for cited examples and qualitative context. The API permits up to two attempted calls per question, one per round, and stops duplicate calls. A ranking can use SQL first and follow with targeted retrieval for examples. The assistant reports when the published data cannot support a metric. See the [roadmap](plan/roadmap.md) for evaluation and rollout progress.
+The dispatcher uses `execute_sql` for structured totals and rankings and `retrieve_conversations` for cited examples and qualitative context. The API permits up to two attempted calls per question, one per round, and stops duplicate calls. A ranking can use SQL first and follow with targeted retrieval for examples. The assistant reports when the published data cannot support a metric.

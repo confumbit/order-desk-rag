@@ -1,6 +1,6 @@
 # Operations
 
-Start with the [roadmap](../plan/roadmap.md) for progress and the [architecture](../plan/architecture.md) for design decisions. The two-tool dispatcher and local Gemini endpoint are implemented. Hosting is planned.
+See the [project architecture](../README.md#architecture) for the dispatcher and retrieval workflow.
 
 ## Offline demo and tests
 
@@ -176,9 +176,12 @@ Set the web variables in the API process environment. For Vite on loopback, use 
 | --- | --- |
 | `DEMO_LIVE_ENABLED` | Set to `1` only for authorized live processing. Unset it or set it to `0` to pause live questions. |
 | `DEMO_ORIGIN` | Exact browser origin. Hosted mode requires HTTPS. |
+| `DEMO_PUBLIC_ACCESS` | Set to `1` to open hosted browser sessions automatically. |
+| `DEMO_PUBLIC_COUNTRIES` | Comma-separated uppercase ISO country codes eligible for the project's Gemini tier. Unlisted or unknown locations can still read the walkthroughs. |
 | `DEMO_SESSION_KEY` | Server-only Fernet key from `Fernet.generate_key()`. Rotate after leakage or to revoke all sessions and references. |
 | `DEMO_INVITE_SHA256` | Leave unset for direct access on loopback. For hosting, provide comma-separated SHA-256 digests of distinct invitation codes with at least 128 bits of randomness. Remove a digest to revoke access. |
 | `GEMINI_REVIEWED_BUILD`, `GAI_API_KEY` | Approved build pin and server-only key for the verified free project. |
+| `DEMO_GENERATION_MODEL` | Optional hosted setting for SQL generation and answer synthesis. Choose a model with verified project access and quota. Supported values are `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`, `gemini-3.6-flash` and `gemini-3.8-flash`. The default is Gemini 3.5 Flash-Lite. |
 | `RAG_RETRIEVAL_DATABASE_URL`, `RAG_ANALYTICS_DATABASE_URL` | Existing dedicated read-only Aiven logins. |
 | `DEMO_QUOTA_DATABASE_URL` | Hosted-only connection for the dedicated `rag_demo_quota` login. |
 | `DEMO_AIVEN_CA_PEM` | Hosted-only trusted Aiven CA supplied as PEM text. The function writes it to its temporary directory. |
@@ -188,13 +191,15 @@ The browser stores completed turns only in React memory. Each request is at most
 
 ### Shared hosted quota
 
+Public sessions use a keyed hash of the Vercel client IP to enforce concurrent request limits. They use the shared provider counters and skip the demo question counters. The service keeps no raw IP address in the quota table.
+
 Provision a dedicated `rag_demo_quota` login and apply [demo_quota.sql](../tools/demo_quota.sql) as the schema owner after deployment approval. One singleton row holds Pacific-day question and provider attempt counters, a rolling minute of timestamps and token estimates, a cooldown and live lease identifiers. The visitor key is an invitation digest. The row stores no question text, source records or browser cookies. Each transaction locks the row, checks limits and commits the reservation before work begins. It releases the lock before contacting the model. Attempts, including failures, count. Leases are released on completion or expire after 120 seconds. A late release checks the lease identifier before removing it. Stale counters are pruned on the next transaction after expiry. The four-request ceiling budgets eight concurrent analytics and retrieval connections plus short quota transactions. Confirm actual connection headroom on the target.
 
 Reapplying the migration preserves the existing counters. On a disposable database verify that the quota login can select and update only the quota row and cannot read application views, and that neither read-only application login can change quotas. Confirm role memberships and PUBLIC grants in the target. To roll back, disable live access and wait for active leases to expire, export the counter state securely if needed, revoke the quota grants and drop the dedicated schema and login after approval. For an outage, keep live off while checking TLS, grants and the quota row. Re-enable after a successful authorized smoke test. Avoid resetting counters or switching keys to obtain more capacity.
 
 ### Release to Vercel Hobby
 
-The public portfolio currently serves the approved static build on Vercel. It serves the client HTML and assets from `public/` and returns a disabled status from `/demo-status`. The staged FastAPI deployment returned HTTP 500 on its first public smoke check. Hosted live release requires diagnosing that runtime failure and passing the checks below. [Public demo](https://order-desk-rag.vercel.app/)
+The public portfolio serves the approved HTML and assets from `public/`. Vercel discovers `main.py` and installs the direct dependencies from the staged `requirements.txt`. Production opens an automatic session for eligible visitors. The live smoke test returned the verified August sales-line count and private paths returned 404. [Public demo](https://order-desk-rag.vercel.app/)
 
 Build the local synthetic bundle first. For a local staged check, run this from the repository root.
 

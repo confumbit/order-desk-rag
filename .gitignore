@@ -1,6 +1,7 @@
 # Internal tools and ERP exports
 /ingestion/
 /marg-extraction/
+/plan/
 
 # Local source data and derived artifacts
 /data/

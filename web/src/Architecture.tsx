@@ -11,7 +11,7 @@ const stages = [
   ['queries', 'Original + four English variants', 'Strategy C uses the full question and four English probes. Search falls back to the original question if the probes are invalid.'],
   ['keyword', 'BM25 keyword search', 'Lexical search ranks overlapping words and medicine phrases.'],
   ['dense', 'Dense vector search', 'Vector search ranks by semantic similarity.'],
-  ['hybrid', 'Hybrid ranking & RRF', 'Reciprocal rank fusion combines rankings from keyword and vector search.'],
+  ['hybrid', 'Hybrid retrieval & RRF', 'Reciprocal rank fusion combines rankings from keyword and vector search.'],
   ['rerank', 'Flash-Lite reranking', 'Scores up to 50 chats and chooses evidence depth. If scoring is unavailable, the hybrid order supplies a fallback.'],
   ['open', 'Reopen cited example', 'A verified session reference can reopen a specific displayed example within the current scope.'],
   ['evidence', 'Select dialogue & SQL evidence', 'Reviewed dialogue and any recorded SQL figures support answer generation.'],
@@ -49,7 +49,7 @@ export function Architecture({ route, change }: { route: Path; change: (path: Pa
     </button>;
   }
   return <section id="architecture">
-    <h2>Architecture</h2>
+    <h2>RAG architecture</h2>
     <label className="path-picker">Highlight a workflow
       <select value={route} onChange={event => change(event.target.value as Path)}>
         {Object.entries(labels).map(([key, title]) => <option key={key} value={key}>{title}</option>)}

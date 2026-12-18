@@ -2,7 +2,8 @@
 from contextlib import nullcontext
 from datetime import date
 from hashlib import sha256
-from hmac import compare_digest
+from hmac import compare_digest, digest as hmac_digest
+from ipaddress import ip_address
 import json
 import os
 from pathlib import Path
@@ -214,7 +215,21 @@ def build_app(*, hosted, static=None):
     ca_path = None
     ca_lock = Lock()
 
-    def grants(origin, hashes):
+    def public_mode():
+        return hosted and os.environ.get("DEMO_PUBLIC_ACCESS") == "1"
+
+    def grants(request, origin, hashes):
+        if public_mode():
+            country = request.headers.get("x-vercel-ip-country", "")
+            allowed = os.environ.get("DEMO_PUBLIC_COUNTRIES", "").split(",")
+            try:
+                client = ip_address(request.headers.get("x-vercel-forwarded-for", ""))
+            except ValueError:
+                return []
+            if not country or country not in allowed:
+                return []
+            key = os.environ["DEMO_SESSION_KEY"].encode()
+            return [hmac_digest(key, client.packed, "sha256").hex()]
         if not hosted and not hashes and re.fullmatch(r"http://(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?", origin):
             return [LOCAL_GRANT]
         return hashes
@@ -231,9 +246,11 @@ def build_app(*, hosted, static=None):
         if not credentials or (hosted and not credentials[0].startswith("https://")):
             return reply({"state": "disabled"})
         origin, cipher, hashes = credentials
-        allowed = grants(origin, hashes)
+        allowed = grants(request, origin, hashes)
         if _visitor(request, cipher, allowed):
             return reply({"state": "ready"})
+        if public_mode():
+            return start_session(cipher, allowed[0]) if allowed else reply({"state": "region_unavailable"})
         if LOCAL_GRANT in allowed:
             return start_session(cipher, LOCAL_GRANT)
         return reply({"state": "invite_required"})
@@ -267,7 +284,7 @@ def build_app(*, hosted, static=None):
                         ca_path = _certificate()
             quotas = HostedQuota(ca_path) if hosted else None
             turn = WebTurn(question, cipher, visitor[1])
-            with quotas.question(visitor[0]) if quotas else nullcontext():
+            with quotas.question(visitor[0], meter_questions=not public_mode()) if quotas else nullcontext():
                 result = run_question(question, prepare=turn.prepare, observe=turn.observe,
                                       present=turn.present, quotas=quotas)
             if isinstance(result, JSONResponse):
@@ -287,7 +304,10 @@ def build_app(*, hosted, static=None):
         origin, cipher, hashes = credentials
         if request.headers.get("Origin") != origin or (hosted and not origin.startswith("https://")):
             return reply({"error": "access_denied"}, 403)
-        visitor = _visitor(request, cipher, grants(origin, hashes))
+        allowed = grants(request, origin, hashes)
+        if public_mode() and not allowed:
+            return reply({"error": "region_unavailable"}, 403)
+        visitor = _visitor(request, cipher, allowed)
         if not visitor:
             return reply({"error": "access_denied"}, 403)
         try:

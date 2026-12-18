@@ -178,9 +178,15 @@ function App() {
       <section className="composer-card" id="composer" aria-labelledby="compose-title">
         <div className="section-line">
           <div>
-            <h1 id="compose-title">Ask the order desk</h1>
-            <p className="workspace-scope">Demo · August 2026 sales and reviewed conversations</p>
-            <p className="section-guide">This demo uses a small dataset and free API tiers, so answer quality, speed and availability may be limited.</p>
+            <h1 id="compose-title">What did customers ask for that the pharmacy couldn’t supply?</h1>
+            <p className="workspace-scope">Compare August 2026 sales with cited WhatsApp conversations. Read-only SQL checks the numbers, and keyword and vector search surface relevant chats.</p>
+            <div className="workspace-links">
+              <a href="#examples" onClick={() => {
+                const example = document.querySelector<HTMLDetailsElement>('#examples details');
+                if (example) example.open = true;
+              }}>Open a worked example</a>
+              <a href="#evaluation">Recall@5 rose from 48.7% to 68.9% on 15 benchmark questions</a>
+            </div>
           </div>
           <span className="status" role="status">{status}</span>
         </div>
@@ -221,7 +227,7 @@ function App() {
         {failure && <p className="failure" role="alert">{message(failure)} {retryAt > elapsed && <span>{Math.ceil((retryAt - elapsed) / 1000)} s remaining.</span>} <a href="#examples">Explore saved examples</a></p>}
         <div className="chat-transcript" aria-label="Live conversation" tabIndex={0} ref={transcript}>
           {!thread.turns.length && !thread.incomplete && pending === null && !failure &&
-            <p className="empty-chat">Answers appear here. <a href="#examples">Browse example questions</a>.</p>}
+            <p className="empty-chat">Ask a question to see the answer and its citations here.</p>}
           {[...thread.turns, ...(thread.incomplete ? [thread.incomplete] : [])].map((turn, i) => <article className="live-turn" key={turn.question + i}>
             <h3>{turn.question}</h3><Evidence result={turn.result}
               onReference={(reference, origin) => setEvidence({result: turn.result, reference, origin})}/>
@@ -238,7 +244,7 @@ function App() {
 
       <section id="examples">
         <h2>Example questions</h2>
-        <p className="section-guide">Open a saved question to inspect its answer and citations.</p>
+        <p className="section-guide">Open a saved answer and check its citations without making a live request.</p>
         <div className="examples">
           {examples.map((example, index) => <details key={example.question}>
             <summary><span className="example-question">{example.question}</span><span className="chevron" aria-hidden="true">⌄</span></summary>
@@ -264,7 +270,7 @@ function App() {
             <dl><div><dt>Route agreement</dt><dd>12/13</dd></div><div><dt>RAGAS faithfulness</dt><dd>98.77%</dd></div>
               <div><dt>Retrieval precision / recall</dt><dd>88.41% / 76.69%</dd></div><div><dt>Median latency</dt><dd>4.12 s</dd></div></dl>
             <p>13 questions with adaptive depth. Faithfulness measures support in supplied evidence for nine cited answers. Retrieval metrics cover six retrieval-bearing questions. Latency excludes quota waits. Model review found eight passes and five partials.</p>
-            {repository && <a href={repository + '/blob/HEAD/plan/roadmap.md#phase-3-evaluate-the-revised-assistant'}>Application methodology ↗</a>}
+            {repository && <a href={repository + '/blob/HEAD/evaluation/README.md#active-live-ragas-evaluation'}>Application methodology ↗</a>}
           </article>
           <article>
             <h3>Retrieval benchmark</h3>

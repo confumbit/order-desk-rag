@@ -13,7 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from retrieval.database import connect, setting
 from retrieval.search import SearchIndex
 from tools import ToolContext, dispatch
-from tools.gemini import Gemini
+from tools.gemini import Gemini, HOSTED_GENERATION_MODELS
 from tools.quota import QuotaExceeded
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
@@ -189,6 +189,11 @@ def run_question(request, *, prepare=None, observe=None, present=None, quotas=No
             return JSONResponse({"error": "reviewed_data_access_disabled"}, status_code=503)
         model = Gemini()
         if quotas is not None:
+            selected_model = setting("DEMO_GENERATION_MODEL")
+            if selected_model:
+                if selected_model not in HOSTED_GENERATION_MODELS:
+                    return JSONResponse({"error": "assistant_unavailable"}, status_code=503)
+                model.model = selected_model
             model.quotas = quotas
         with connect() as db, connect("analytics") as analytics:
             index = SearchIndex.load(db)

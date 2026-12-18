@@ -40,10 +40,13 @@ def _rollover(state, stamp):
     return now
 
 
-def _begin(state, stamp, visitor, lease):
+def _begin(state, stamp, visitor, lease, *, meter_questions=True):
     now = _rollover(state, stamp)
     if visitor in state["live"] or len(state["live"]) >= _ceiling("DEMO_CONCURRENCY", 4):
         raise QuotaExceeded("Live request active", reason="in_flight")
+    if not meter_questions:
+        state["live"][visitor] = [lease, now + LEASE_SECONDS]
+        return
     counts = state["questions"]
     local = stamp.astimezone(PACIFIC)
     midnight = datetime.combine(local.date() + timedelta(days=1), datetime.min.time(), PACIFIC)
@@ -106,10 +109,10 @@ class HostedQuota:
             db.execute("UPDATE demo_limits.state SET state = %s WHERE singleton", (Jsonb(state),))
 
     @contextmanager
-    def question(self, visitor):
+    def question(self, visitor, *, meter_questions=True):
         lease = uuid4().hex
         with self._lock() as (state, stamp):
-            _begin(state, stamp, visitor, lease)
+            _begin(state, stamp, visitor, lease, meter_questions=meter_questions)
         try:
             yield
         finally:

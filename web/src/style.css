@@ -40,6 +40,9 @@ main > section + section { margin-top: 2.4rem; }
 .section-line { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: .2rem 1rem; margin-bottom: .75rem; }
 .workspace-scope, .status, .section-guide, .disclaimer, .empty-chat { color: var(--muted); }
 .workspace-scope, .status { font-size: .85rem; }
+.workspace-scope { max-width: 64ch; margin-top: .3rem; }
+.workspace-links { display: flex; flex-wrap: wrap; gap: .2rem 1rem; margin-top: .45rem; font-size: .82rem; }
+.workspace-links a:first-child { font-weight: 650; }
 .section-guide { margin-top: .25rem; }
 
 .assistant-panes { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: .75rem; }

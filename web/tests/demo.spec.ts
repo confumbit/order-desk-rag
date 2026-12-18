@@ -25,6 +25,9 @@ test('six offline walkthroughs, evidence focus, and diagram paths', async ({page
   await expect(page.getByText('Live API offline')).toBeVisible();
   const accordions = page.locator('#examples details').filter({has: page.locator('summary .example-question')});
   await expect(accordions).toHaveCount(6);
+  await page.getByRole('link', {name: 'Open a worked example'}).click();
+  await expect(accordions.first().getByText('Saved example · Synthetic illustration')).toBeVisible();
+  await accordions.first().locator(':scope > summary').click();
   for (const row of await accordions.all()) {
     const toggle = row.locator(':scope > summary');
     await toggle.focus();

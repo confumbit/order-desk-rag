@@ -80,22 +80,29 @@ def stage(target, dist, *, local_smoke):
         path = target / relative
         path.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / relative, path)
-    (target / "site/assets").mkdir(parents=True)
-    shutil.copy2(dist / "index.html", target / "site/index.html")
+    site = target / ("site" if local_smoke else "public")
+    (site / "assets").mkdir(parents=True)
+    shutil.copy2(dist / "index.html", site / "index.html")
     for asset in (dist / "assets").iterdir():
         if not asset.is_file() or not re.fullmatch(r"index-[\w-]+\.(?:css|js)", asset.name):
             raise ValueError(f"Unexpected build artifact: {asset.name}")
-        shutil.copy2(asset, target / "site/assets" / asset.name)
-    (target / "requirements.txt").write_text("-r tools/web-requirements.txt\n")
+        shutil.copy2(asset, site / "assets" / asset.name)
+    requirements = []
+    for file in ("retrieval/requirements.txt", "retrieval/live-requirements.txt",
+                 "tools/requirements.txt", "tools/web-requirements.txt"):
+        requirements.extend(line for line in (ROOT / file).read_text(encoding="utf-8-sig").splitlines()
+                            if line and not line.startswith("-r "))
+    (target / "requirements.txt").write_text("\n".join(requirements) + "\n")
     # Local smoke stages bind the hosted guards but force the live switch off.
     override = "import os\nos.environ['DEMO_LIVE_ENABLED'] = '0'\n" if local_smoke else ""
+    static = ", static=Path(__file__).with_name('site')" if local_smoke else ""
+    imports = "from pathlib import Path\n" if local_smoke else ""
     (target / "main.py").write_text(
-        override + "from pathlib import Path\nfrom web_entry import build_app\n\n"
-        "app = build_app(hosted=True, static=Path(__file__).with_name('site'))\n")
-    (target / "pyproject.toml").write_text('[tool.vercel]\nentrypoint = "main:app"\n')
+        override + imports + "from web_entry import build_app\n\n"
+        f"app = build_app(hosted=True{static})\n")
     (target / ".python-version").write_text("3.12\n")
     config = {"$schema": "https://openapi.vercel.sh/vercel.json",
-              "functions": {"main.py": {"maxDuration": 100, "includeFiles": "site/**"}},
+              "framework": "fastapi", "functions": {"main.py": {"maxDuration": 100}},
               "headers": [{"source": "/(.*)", "headers": [
                   {"key": "Referrer-Policy", "value": "no-referrer"},
                   {"key": "X-Content-Type-Options", "value": "nosniff"},

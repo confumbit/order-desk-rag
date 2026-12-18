@@ -139,6 +139,30 @@ class PublicBoundaryTests(unittest.TestCase):
         self.assertIn("HttpOnly", result.headers["set-cookie"])
         self.assertIn("SameSite=strict", result.headers["set-cookie"])
 
+    def test_hosted_public_session_needs_no_invitation_and_checks_region(self):
+        eligible = {"x-vercel-ip-country": "IN", "x-vercel-forwarded-for": "192.0.2.2"}
+        with patch.dict(os.environ, {"DEMO_PUBLIC_ACCESS": "1", "DEMO_PUBLIC_COUNTRIES": "IN,US",
+                                     "DEMO_INVITE_SHA256": ""}), \
+                TestClient(build_app(hosted=True), base_url=ORIGIN, headers={"Origin": ORIGIN}) as client, \
+                patch("web_entry._certificate", return_value="synthetic-ca"), \
+                patch("web_entry.HostedQuota") as quota, \
+                patch("web_entry.run_question", return_value={"answer": "Public"}) as run:
+            self.assertEqual(client.get("/demo-status").json(), {"state": "region_unavailable"})
+            issued = client.get("/demo-status", headers=eligible)
+            self.assertEqual(issued.json(), {"state": "ready"})
+            self.assertIn("Secure", issued.headers["set-cookie"])
+            question = {"question": "Sales?"}
+            denied = client.post("/ask", headers={**eligible, "x-vercel-ip-country": "GB"}, json=question)
+            self.assertEqual(denied.status_code, 403)
+            self.assertEqual(denied.json(), {"error": "region_unavailable"})
+            replay = client.post("/ask", headers={**eligible, "x-vercel-forwarded-for": "192.0.2.3"}, json=question)
+            self.assertEqual(replay.status_code, 403)
+            response = client.post("/ask", headers=eligible, json=question)
+            self.assertEqual(response.json(), {"answer": "Public"})
+            quota.return_value.question.assert_called_once()
+            self.assertEqual(quota.return_value.question.call_args.kwargs, {"meter_questions": False})
+            run.assert_called_once()
+
     def test_loopback_can_open_a_session_without_an_invitation(self):
         local = "http://127.0.0.1:5173"
         with patch.dict(os.environ, {"DEMO_ORIGIN": local, "DEMO_INVITE_SHA256": ""}), \

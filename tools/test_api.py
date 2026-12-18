@@ -72,6 +72,20 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(str(self.contexts[-1].start), "2026-08-01")
         self.assertEqual(str(self.contexts[-1].end), "2026-08-02")
 
+    def test_hosted_generation_model_selection(self):
+        request = api.Question(question="Sales?")
+        quotas = object()
+        self.model.turn.return_value = say("CLARIFY: Which metric?")
+        with patch.dict(os.environ, {"DEMO_GENERATION_MODEL": "gemini-3.6-flash"}):
+            answer = api.run_question(request, quotas=quotas)
+        self.assertEqual(answer["answer"], "Which metric?")
+        self.assertEqual(self.model.model, "gemini-3.6-flash")
+        self.assertIs(self.model.quotas, quotas)
+        with patch.dict(os.environ, {"DEMO_GENERATION_MODEL": "unconfigured-model"}), \
+                patch("api.connect") as connect:
+            self.assertEqual(api.run_question(request, quotas=quotas).status_code, 503)
+        connect.assert_not_called()
+
     def test_no_tools_clarification_and_unsupported(self):
         for text, expected in [("CLARIFY: Which month?", "Which month?"),
                                ("UNSUPPORTED: Outside scope.", "Outside scope.")]:

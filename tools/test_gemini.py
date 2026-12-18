@@ -102,6 +102,7 @@ class GeminiTests(unittest.TestCase):
     def test_rate_limit_cools_down_without_retry(self):
         cooldown = self.mock("quota.cooldown")
         self.response.status = 429
+        self.response.read.return_value = b'{"error":{"status":"RESOURCE_EXHAUSTED"}}'
         with self.assertRaises(quota.QuotaExceeded):
             self.client._post("model:generateContent", {})
         cooldown.assert_called_once()
