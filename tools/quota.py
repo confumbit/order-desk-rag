@@ -16,10 +16,11 @@ _LOCK = threading.Lock()
 class QuotaExceeded(RuntimeError):
     """The local Gemini allowance is exhausted or cooling down."""
 
-    def __init__(self, message="", *, reason="request_budget_reached", retry_after=None):
+    def __init__(self, message="", *, reason="request_budget_reached", retry_after=None, model_scoped=False):
         super().__init__(message)
         self.reason = reason
         self.retry_after = retry_after
+        self.model_scoped = model_scoped
 
 
 def _pacific_day(timestamp: float):
@@ -90,6 +91,8 @@ def reserve(tokens: int, *, embedding: bool = False, evaluation: bool = False,
             state = _read()
             if now < state["until"]:
                 raise QuotaExceeded("Gemini cooldown active")
+            if now < state.get("model_cooldowns", {}).get(model, 0):
+                raise QuotaExceeded("Model cooldown active", model_scoped=not embedding)
             run_attempts = state.setdefault("evaluation_runs", {}) if evaluation_run else {}
             attempts = (run_attempts.get(evaluation_run, 0) if evaluation_run
                         else state.get("evaluation_attempts", 0))
@@ -109,7 +112,7 @@ def reserve(tokens: int, *, embedding: bool = False, evaluation: bool = False,
                 if daily + offset + units > 970:
                     raise QuotaExceeded("Embedding project headroom exhausted")
             if daily + units > rpd:
-                raise QuotaExceeded("Gemini daily limit reached")
+                raise QuotaExceeded("Gemini daily limit reached", reason="daily_limit", model_scoped=not embedding)
             if len(recent) + units <= rpm and sum(event[1] for event in recent) + tokens <= tpm:
                 # Charge batch items individually while counting the body estimate once.
                 state["events"] = events + [[now, tokens, model]] + [[now, 0, model]] * (units - 1)
@@ -120,14 +123,19 @@ def reserve(tokens: int, *, embedding: bool = False, evaluation: bool = False,
                 _write(state)
                 return
             if not evaluation:
-                raise QuotaExceeded("Gemini rolling limit reached")
+                raise QuotaExceeded("Gemini rolling limit reached", reason="minute_limit", model_scoped=not embedding)
             wait = max(0.01, min(event[0] for event in recent) + 60 - now)
         time.sleep(wait)
 
 
-def cooldown(seconds=60) -> None:
+def cooldown(seconds=60, *, model=None) -> None:
     """Block attempts for at least 60 seconds after a rate-limit response."""
     with _state_lock():
         state = _read()
-        state["until"] = max(state["until"], time.time() + seconds)
+        until = time.time() + seconds
+        if model is None:
+            state["until"] = max(state["until"], until)
+        else:
+            models = state.setdefault("model_cooldowns", {})
+            models[model] = max(models.get(model, 0), until)
         _write(state)

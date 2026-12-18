@@ -74,16 +74,21 @@ def _reserve(state, stamp, model, tokens, units):
     if state.get("cooldown", 0) > now:
         raise QuotaExceeded("Provider cooldown", reason="minute_limit",
                             retry_after=int(state["cooldown"] - now) + 1)
+    model_until = state.get("model_cooldowns", {}).get(model, 0)
+    if model_until > now:
+        raise QuotaExceeded("Model cooldown active", reason="provider_limit",
+                            retry_after=int(model_until - now) + 1, model_scoped=model != "embedding")
     rpm, tpm, rpd = _MODEL_LIMITS[model]
     daily = state["attempts"].get(model, 0)
     recent = state["provider_minute"].setdefault(model, [])
     if daily + units > rpd:
-        raise QuotaExceeded("Provider demo allowance", reason="daily_limit")
+        raise QuotaExceeded("Provider demo allowance", reason="daily_limit", model_scoped=model != "embedding")
     if tokens > tpm:
         raise QuotaExceeded("Request exceeds allowance")
     retry = max(1, int(recent[0][0] + 60 - now) + 1) if recent else 1
     if sum(event[2] for event in recent) + units > rpm or sum(event[1] for event in recent) + tokens > tpm:
-        raise QuotaExceeded("Rolling provider allowance", reason="minute_limit", retry_after=retry)
+        raise QuotaExceeded("Rolling provider allowance", reason="minute_limit", retry_after=retry,
+                            model_scoped=model != "embedding")
     recent.append([now, tokens, units])
     state["attempts"][model] = daily + units
 
@@ -123,6 +128,11 @@ class HostedQuota:
         with self._lock() as (state, stamp):
             _reserve(state, stamp, "embedding" if embedding else model, tokens, units)
 
-    def cooldown(self, seconds=60):
+    def cooldown(self, seconds=60, *, model=None):
         with self._lock() as (state, stamp):
-            state["cooldown"] = max(state.get("cooldown", 0), stamp.timestamp() + seconds)
+            until = stamp.timestamp() + seconds
+            if model is None:
+                state["cooldown"] = max(state.get("cooldown", 0), until)
+            else:
+                models = state.setdefault("model_cooldowns", {})
+                models[model] = max(models.get(model, 0), until)

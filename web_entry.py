@@ -1,4 +1,5 @@
 """Same-origin portfolio boundary. The trusted local API stays separate."""
+import asyncio
 from contextlib import nullcontext
 from datetime import date
 from hashlib import sha256
@@ -15,7 +16,7 @@ from uuid import uuid4
 
 from cryptography.fernet import Fernet, InvalidToken
 from fastapi import FastAPI, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -276,7 +277,7 @@ def build_app(*, hosted, static=None):
             return reply({"state": "ready"})
         return start_session(cipher, digest)
 
-    def process(question, cipher, visitor):
+    def process(question, cipher, visitor, progress=None):
         nonlocal ca_path
         try:
             if hosted and not ca_path:
@@ -286,8 +287,9 @@ def build_app(*, hosted, static=None):
             quotas = HostedQuota(ca_path) if hosted else None
             turn = WebTurn(question, cipher, visitor[1])
             with quotas.question(visitor[0], meter_questions=not public_mode()) if quotas else nullcontext():
+                options = {"progress": progress} if progress else {}
                 result = run_question(question, prepare=turn.prepare, observe=turn.observe,
-                                      present=turn.present, quotas=quotas)
+                                      present=turn.present, quotas=quotas, **options)
             if isinstance(result, JSONResponse):
                 result.headers["Cache-Control"] = "private, no-store"
                 return result
@@ -320,7 +322,33 @@ def build_app(*, hosted, static=None):
         text = [question.question] + [value for turn in question.history for value in (turn.question, turn.answer)]
         if any(personal_details(value) or ROLE_TEXT.search(value) or "\x00" in value for value in text):
             return reply({"error": "remove_personal_details"}, 422)
-        return await run_in_threadpool(process, question, cipher, visitor)
+        if request.headers.get("Accept") != "application/x-ndjson":
+            return await run_in_threadpool(process, question, cipher, visitor)
+
+        async def stream():
+            loop = asyncio.get_running_loop()
+            events = asyncio.Queue()
+
+            def emit(event):
+                loop.call_soon_threadsafe(events.put_nowait, {"progress": event})
+
+            async def run():
+                response = await run_in_threadpool(process, question, cipher, visitor, emit)
+                await events.put({"status": response.status_code, "body": json.loads(response.body),
+                                  "retry_after": response.headers.get("Retry-After")})
+
+            worker = asyncio.create_task(run())
+            try:
+                while True:
+                    event = await events.get()
+                    yield json.dumps(event) + "\n"
+                    if "status" in event:
+                        break
+            finally:
+                worker.cancel()
+
+        return StreamingResponse(stream(), media_type="application/x-ndjson",
+                                 headers={"Cache-Control": "private, no-store"})
 
     if static is not None:
         folder = Path(static)

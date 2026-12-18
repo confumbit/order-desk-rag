@@ -54,6 +54,7 @@ function App() {
   const [threads, setThreads] = useState<Thread[]>([start]);
   const [current, setCurrent] = useState(0);
   const [pending, setPending] = useState<number | null>(null);
+  const [progress, setProgress] = useState('');
   const [elapsed, setElapsed] = useState(0);
   const [failure, setFailure] = useState<DemoError>();
   const [retryAt, setRetryAt] = useState(0);
@@ -97,9 +98,12 @@ function App() {
     activeRequest.current = controller;
     const started = Date.now();
     setPending(started); setElapsed(started); setFailure(undefined);
+    setProgress('');
     const timeout = window.setTimeout(() => controller.abort(), 100_000);
     try {
-      const result = await ask(question, target.turns, controller.signal);
+      const result = await ask(question, target.turns, controller.signal, message => {
+        if (activeRequest.current === controller) setProgress(message);
+      });
       if (activeRequest.current !== controller) return;
       const exchange = {question, result};
       if (result.outcome === 'incomplete') update(target.id, {incomplete: exchange});
@@ -226,7 +230,7 @@ function App() {
           </div>
         </form>
         <p className="disclaimer" id="disclaimer">Demo for adults in eligible regions. Free API limits may delay answers. Avoid personal or medical details.</p>
-        {pending !== null && <p className="pending" role="status">Waiting for an answer… <span aria-hidden="true">{Math.floor((elapsed - pending) / 1000)} s</span></p>}
+        {pending !== null && <p className="pending" role="status">{progress || 'Waiting for an answer…'} <span aria-hidden="true">{Math.floor((elapsed - pending) / 1000)} s</span></p>}
         {state === 'invite_required' && <form className="invite" onSubmit={grant}>
           <label htmlFor="invite">Invitation code</label>
           <input id="invite" type="password" autoComplete="off" maxLength={128} value={invite} onChange={event => setInvite(event.target.value)}/>

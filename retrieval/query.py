@@ -55,12 +55,17 @@ def reserve() -> None:
     (CACHE / f"attempt-{len(attempts):03}").touch(exist_ok=False)
 
 
-def api_key():
-    key = os.environ.get("GAI_API_KEY", "").strip()
+def configured_key(name):
+    key = os.environ.get(name, "").strip()
     if not key and (ROOT / ".env").is_file():
         key = next((s.split("=", 1)[1].strip().strip('"').strip("'")
                     for s in (ROOT / ".env").read_text(encoding="utf-8-sig").splitlines()
-                    if s.startswith("GAI_API_KEY=")), "")
+                    if s.startswith(name + "=")), "")
+    return key
+
+
+def api_key():
+    key = configured_key("GAI_API_KEY")
     if not key:
         raise RuntimeError("Gemini configuration missing")
     return key

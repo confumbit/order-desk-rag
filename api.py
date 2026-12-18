@@ -178,7 +178,7 @@ def ask(request: Question):
 GeminiEngine = Gemini
 
 
-def run_question(request, *, prepare=None, observe=None, present=None, quotas=None):
+def run_question(request, *, prepare=None, observe=None, present=None, quotas=None, progress=None):
     if request.start and request.end and request.start > request.end:
         return JSONResponse({"error": "invalid_dates"}, status_code=422)
     if personal_details(request.question):
@@ -188,6 +188,8 @@ def run_question(request, *, prepare=None, observe=None, present=None, quotas=No
         if not approved:
             return JSONResponse({"error": "reviewed_data_access_disabled"}, status_code=503)
         model = Gemini()
+        if progress is not None:
+            model.progress = progress
         if quotas is not None:
             selected_model = setting("DEMO_GENERATION_MODEL")
             if selected_model:

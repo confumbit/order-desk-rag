@@ -139,6 +139,30 @@ class PublicBoundaryTests(unittest.TestCase):
         self.assertIn("HttpOnly", result.headers["set-cookie"])
         self.assertIn("SameSite=strict", result.headers["set-cookie"])
 
+    def test_stream_returns_progress_before_final_answer_or_error(self):
+        self.unlock()
+
+        def complete(question, *, progress, **_):
+            progress("provider_error")
+            progress("switching_model")
+            return {"answer": question.question}
+
+        with patch("web_entry.run_question", side_effect=complete):
+            result = self.client.post("/ask", json={"question": "Show sales"},
+                                      headers={"Accept": "application/x-ndjson"})
+        self.assertEqual(result.status_code, 200)
+        self.assertIn("application/x-ndjson", result.headers["content-type"])
+        self.assertEqual([json.loads(line) for line in result.text.splitlines()], [
+            {"progress": "provider_error"}, {"progress": "switching_model"},
+            {"status": 200, "body": {"answer": "Show sales"}, "retry_after": None},
+        ])
+        with patch("web_entry.run_question", side_effect=QuotaExceeded(reason="provider_limit", retry_after=90)):
+            result = self.client.post("/ask", json={"question": "Show sales"},
+                                      headers={"Accept": "application/x-ndjson"})
+        self.assertEqual(json.loads(result.text), {
+            "status": 429, "body": {"error": "provider_limit"}, "retry_after": "90",
+        })
+
     def test_hosted_public_session_needs_no_invitation_and_checks_region(self):
         eligible = {"x-vercel-ip-country": "IN", "x-vercel-forwarded-for": "192.0.2.2"}
         with patch.dict(os.environ, {"DEMO_PUBLIC_ACCESS": "1", "DEMO_PUBLIC_COUNTRIES": "IN,US",

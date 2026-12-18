@@ -33,16 +33,54 @@ export async function unlock(invite: string) {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ invite }),
   }));
 }
-export async function ask(question: string, turns: Exchange[], signal: AbortSignal): Promise<Answer> {
+const progressText: Record<string, string> = {
+  provider_limit: 'Gemini reached a usage limit. Checking available capacity…',
+  provider_error: 'Gemini returned a temporary error. Checking whether the request can continue…',
+  switching_model: 'Switching to another Gemini model after a limit or temporary error…',
+  switching_connection: 'Trying the backup Gemini connection after repeated temporary errors…',
+  retrying: 'Retrying the search request after a temporary error…',
+};
+
+async function streamedAnswer(response: Response, progress: (message: string) => void): Promise<Answer> {
+  const reader = response.body?.getReader();
+  if (!reader) throw new DemoError('assistant_unavailable');
+  const decoder = new TextDecoder();
+  let pending = '';
+  try {
+    while (true) {
+      const {value, done} = await reader.read();
+      if (done) throw new DemoError('assistant_unavailable');
+      pending += decoder.decode(value, {stream: true});
+      let end = pending.indexOf('\n');
+      while (end !== -1) {
+        const event = JSON.parse(pending.slice(0, end));
+        pending = pending.slice(end + 1);
+        if (typeof event.status === 'number') {
+          if (event.status >= 400) throw new DemoError(event.body?.error ?? 'assistant_unavailable',
+            /^\d+$/.test(event.retry_after ?? '') ? Number(event.retry_after) : undefined);
+          return event.body;
+        }
+        if (Object.hasOwn(progressText, event.progress)) progress(progressText[event.progress]);
+        end = pending.indexOf('\n');
+      }
+    }
+  } finally {
+    await reader.cancel().catch(() => undefined);
+  }
+}
+
+export async function ask(question: string, turns: Exchange[], signal: AbortSignal,
+                          progress: (message: string) => void): Promise<Answer> {
   const history = turns.filter(turn => turn.result.outcome !== 'incomplete').slice(-3).map(({question, result}) => ({
     question: result.history_question ?? question,
     answer: Array.from(result.answer).slice(0, 1800).join(''), example_token: result.example_token,
   }));
   const response = await fetch('/ask', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, signal,
+    method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/x-ndjson' }, signal,
     body: JSON.stringify({ question, history }),
   });
-  const result = await json<Answer>(response);
+  const result = response.ok && response.headers.get('Content-Type')?.startsWith('application/x-ndjson')
+    ? await streamedAnswer(response, progress) : await json<Answer>(response);
   if (typeof result.answer !== 'string' || !Array.isArray(result.citations) ||
       !Array.isArray(result.limitations) || !Array.isArray(result.tools) || !result.scope) {
     throw new DemoError('assistant_unavailable');

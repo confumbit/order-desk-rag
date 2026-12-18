@@ -42,18 +42,35 @@ def validate_walkthroughs(path):
         route = item["route"]
         result = item["result"]
         if (not fields(result, ("answer", "citations", "scope", "limitations", "tools"),
-                       ("elapsed_ms", "sql", "steps"))
+                       ("elapsed_ms", "sql", "steps", "conversations"))
                 or not text(result["answer"], 8000) or result["tools"] != PATH_TOOLS[route]
                 or not fields(result["scope"], (), ("start", "end", "retrieved_episodes"))
                 or not isinstance(result["limitations"], list)
                 or not all(text(limit, 500) for limit in result["limitations"])):
             raise ValueError("Invalid saved answer")
+        conversations = result.get("conversations", [])
+        if (not isinstance(conversations, list)
+                or any(not isinstance(thread, list) or not thread
+                       or any(not fields(m, ("text", "speaker"), ("sent_at",))
+                              or not text(m["text"], 4000) or m["speaker"] not in ("Customer", "Pharmacy")
+                              or (m.get("sent_at") is not None and not text(m["sent_at"], 40))
+                              for m in thread) for thread in conversations)):
+            raise ValueError("Invalid saved conversation")
         refs = set()
+        used = set()
         for citation in result["citations"]:
-            if (not fields(citation, ("ref", "quote")) or type(citation["ref"]) is not int
+            if (not fields(citation, ("ref", "quote", "example", "message_index")) or type(citation["ref"]) is not int
                     or citation["ref"] < 1 or citation["ref"] in refs or not text(citation["quote"], 4000)):
-                raise ValueError("Invalid saved citation")
+                raise ValueError("Saved citations require an approved conversation and message index")
+            example, index = citation["example"], citation["message_index"]
+            if (type(example) is not int or not 1 <= example <= len(conversations)
+                    or type(index) is not int or not 0 <= index < len(conversations[example - 1])
+                    or conversations[example - 1][index]["text"] != citation["quote"]):
+                raise ValueError("Saved citation does not match a conversation message")
+            used.add(example)
             refs.add(citation["ref"])
+        if len(used) != len(conversations):
+            raise ValueError("Saved conversations must be cited")
         if refs != set(map(int, re.findall(r"\[(\d+)\]", result["answer"]))):
             raise ValueError("Saved citations must match the saved answer")
         if ("[SQL]" in result["answer"]) != ("sql" in result):

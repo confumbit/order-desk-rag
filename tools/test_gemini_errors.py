@@ -1,19 +1,40 @@
-import json
 import unittest
 from unittest.mock import MagicMock, patch
 
-from tools.gemini import Gemini, _error_body
+from tools.gemini import Gemini, MODEL, RERANK_MODEL, TemporaryProviderError, _model_quota
 from tools.quota import QuotaExceeded
 
 
 class GeminiErrorTests(unittest.TestCase):
-    def test_error_keeps_diagnostics_and_redacts_credentials(self):
-        body = json.dumps({"error": {"code": 503, "status": "UNAVAILABLE",
-                                    "message": "secret-key and private question"}}).encode()
-        result = _error_body(body, "secret-key")
-        self.assertIn("UNAVAILABLE", result)
-        self.assertNotIn("secret-key", result)
-        self.assertIn("private question", result)
+    def test_model_quota_requires_explicit_scope(self):
+        body = b'{"error":{"details":[{"@type":"type.googleapis.com/google.rpc.QuotaFailure","violations":[{"quotaDimensions":{"model":"sample"}}]}]}}'
+        self.assertTrue(_model_quota(body, "sample"))
+        self.assertFalse(_model_quota(body, "other"))
+        self.assertFalse(_model_quota(b'{"error":{}}', "sample"))
+
+    def test_model_fallback_and_transient_backup(self):
+        method = MODEL + ":generateContent"
+        fallback = RERANK_MODEL + ":generateContent"
+        client = Gemini()
+        with patch("tools.gemini.api_key", return_value="primary"), \
+             patch("tools.gemini.configured_key", return_value="backup") as backup, \
+             patch.dict("os.environ", {"GEMINI_TRANSIENT_BACKUP_ENABLED": "1"}), \
+             patch.object(client, "_attempt") as send:
+            send.side_effect = [QuotaExceeded(model_scoped=True), {"ok": True}]
+            self.assertEqual(client._post(method, {}), {"ok": True})
+            self.assertEqual([call.args for call in send.call_args_list],
+                             [(method, {}, "primary"), (fallback, {}, "primary")])
+            backup.assert_not_called()
+            client.unavailable_models.clear()
+            send.reset_mock()
+            send.side_effect = [TemporaryProviderError(), TemporaryProviderError(), {"ok": True}]
+            self.assertEqual(client._post(method, {}), {"ok": True})
+            self.assertEqual(send.call_args.args, (method, {}, "backup"))
+            send.reset_mock()
+            send.side_effect = QuotaExceeded(reason="provider_limit")
+            with self.assertRaises(QuotaExceeded):
+                client._post(method, {})
+            send.assert_called_once_with(method, {}, "primary")
 
     def test_logs_provider_errors_before_handling_rate_limit(self):
         response = MagicMock(status=429)
@@ -28,6 +49,6 @@ class GeminiErrorTests(unittest.TestCase):
              self.assertLogs("tools.gemini", level="ERROR") as logs:
             with self.assertRaises(QuotaExceeded):
                 client._post("test:generateContent", {"text": "private question"})
-        self.assertIn("RESOURCE_EXHAUSTED", logs.output[0])
         self.assertIn("429", logs.output[0])
+        self.assertNotIn("private question", logs.output[0])
         connection.close.assert_called_once()

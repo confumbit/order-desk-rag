@@ -52,7 +52,10 @@ test('six offline walkthroughs, evidence focus, and diagram paths', async ({page
   const message = accordions.first().getByRole('button', {name: 'View message 1'});
   await message.focus();
   await page.keyboard.press('Enter');
-  await expect(page.getByRole('dialog').getByText('Rejunet plain tablet, 10 chahiye.')).toBeVisible();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.locator('li')).toHaveCount(3);
+  await expect(dialog.locator('[aria-current="true"]')).toContainText('Rejunet plain tablet, 10 chahiye.');
+  await expect(dialog.getByText('We can arrange it by tomorrow.')).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(message).toBeFocused();
   await accordions.first().getByRole('link', {name: 'Show workflow'}).click();
@@ -200,6 +203,33 @@ test('carry resolved choices through eviction while displaying the buyer’s wor
     await expect(page.locator('.live-turn h3').last()).toHaveText(question);
     expect(histories[index]).toEqual(script.slice(Math.max(0, index - 3), index).map(row => row[1]));
   }
+});
+
+test('provider fallback status appears before the answer', async ({page}) => {
+  await ready(page);
+  await page.addInitScript(result => {
+    const fetchRequest = window.fetch.bind(window);
+    window.fetch = (input, init) => {
+      if (input !== '/ask') return fetchRequest(input, init);
+      const encoder = new TextEncoder();
+      const stream = new ReadableStream({
+        start(controller) {
+          controller.enqueue(encoder.encode('{"progress":"switching_model"}\n'));
+          window.addEventListener('finish-test-answer', () => {
+            controller.enqueue(encoder.encode(JSON.stringify({status: 200, body: result}) + '\n'));
+            controller.close();
+          }, {once: true});
+        },
+      });
+      return Promise.resolve(new Response(stream, {headers: {'Content-Type': 'application/x-ndjson'}}));
+    };
+  }, answer({answer: 'Recovered answer'}));
+  await page.goto('/');
+  await page.getByRole('textbox', {name: 'Your question'}).fill('Show sales');
+  await page.getByRole('button', {name: 'Ask live'}).click();
+  await expect(page.getByText('Switching to another Gemini model', {exact: false})).toBeVisible();
+  await page.evaluate(() => window.dispatchEvent(new Event('finish-test-answer')));
+  await expect(page.getByText('Recovered answer', {exact: true})).toBeVisible();
 });
 
 test('quota, outages, evidence shapes, and reset during a pending request', async ({page}) => {
