@@ -12,7 +12,8 @@ import './style.css';
 
 type Thread = { id: number; label: string; turns: Exchange[]; draft: string; incomplete?: Exchange };
 const start: Thread = {id: 0, label: 'Main chat', turns: [], draft: ''};
-const repository = import.meta.env.VITE_REPOSITORY_URL as string | undefined;
+const repository = import.meta.env.VITE_REPOSITORY_URL || 'https://github.com/confumbit/order-desk-rag';
+const methodology = repository + '#retrieval-benchmark';
 const published = import.meta.env.VITE_RELEASE === '1';
 
 function message(error: DemoError) {
@@ -166,10 +167,12 @@ function App() {
     <a className="skip-link" href="#main">Skip to content</a>
     <header>
       <div className="shell header-inner">
-        <a href="#main" className="brand">Pharmacy order desk</a>
+        <div className="project">
+          <a href="#main" className="brand">Pharmacy order desk</a>
+          <a href={repository}>GitHub</a>
+        </div>
         <nav aria-label="Main navigation">
           <a href="#examples">Example questions</a><a href="#architecture">Architecture</a><a href="#evaluation">Evaluation</a>
-          {repository && <a href={repository}>Source</a>}
           <button className="button secondary" onClick={newChat}>New Chat</button>
         </nav>
       </div>
@@ -178,14 +181,16 @@ function App() {
       <section className="composer-card" id="composer" aria-labelledby="compose-title">
         <div className="section-line">
           <div>
-            <h1 id="compose-title">What did customers ask for that the pharmacy couldn’t supply?</h1>
-            <p className="workspace-scope">Compare August 2026 sales with cited WhatsApp conversations. Read-only SQL checks the numbers, and keyword and vector search surface relevant chats.</p>
+            <h1 id="compose-title">Pharmacy RAG assistant with hybrid retrieval</h1>
+            <p className="workspace-scope">Compare August 2026 pharmacy sales with what customers asked for on WhatsApp.</p>
+            <p className="stack">BM25 + pgvector search, Reciprocal Rank Fusion (RRF), Gemini reranking, and read-only SQL</p>
             <div className="workspace-links">
-              <a href="#examples" onClick={() => {
-                const example = document.querySelector<HTMLDetailsElement>('#examples details');
+              <a href="#worked-example" onClick={() => {
+                const example = document.getElementById('worked-example')?.closest('details');
                 if (example) example.open = true;
               }}>Open a worked example</a>
-              <a href="#evaluation">Recall@5 rose from 48.7% to 68.9% on 15 benchmark questions</a>
+              <span>Reranking raised Recall@5 from <strong>48.7% to 68.9%</strong> on 15 benchmark questions.{' '}
+                <a href={methodology}>Methodology and limitations</a></span>
             </div>
           </div>
           <span className="status" role="status">{status}</span>
@@ -217,7 +222,7 @@ function App() {
             </button>
           </div>
         </form>
-        <p className="disclaimer" id="disclaimer">For adults in eligible regions. Please avoid personal or medical details.</p>
+        <p className="disclaimer" id="disclaimer">Demo for adults in eligible regions. Free API limits may delay answers. Avoid personal or medical details.</p>
         {pending !== null && <p className="pending" role="status">Waiting for an answer… <span aria-hidden="true">{Math.floor((elapsed - pending) / 1000)} s</span></p>}
         {state === 'invite_required' && <form className="invite" onSubmit={grant}>
           <label htmlFor="invite">Invitation code</label>
@@ -247,7 +252,9 @@ function App() {
         <p className="section-guide">Open a saved answer and check its citations without making a live request.</p>
         <div className="examples">
           {examples.map((example, index) => <details key={example.question}>
-            <summary><span className="example-question">{example.question}</span><span className="chevron" aria-hidden="true">⌄</span></summary>
+            <summary id={index === 0 ? 'worked-example' : undefined}>
+              <span className="example-question">{example.question}</span><span className="chevron" aria-hidden="true">⌄</span>
+            </summary>
             <div className="example-body">
               <p className="saved-label">Saved example{published ? ' · Edited for publication' : ' · Synthetic illustration'}</p>
               <Evidence result={example.result} saved={!published}/>
@@ -260,7 +267,7 @@ function App() {
         </div>
       </section>
 
-      <Architecture route={path} change={setPath}/>
+      <Architecture route={path} change={setPath} repository={repository}/>
       <section id="evaluation">
         <h2>Evaluation</h2>
         <p className="section-guide">Historical single-turn results from the local application and retrieval benchmark.</p>
@@ -270,14 +277,14 @@ function App() {
             <dl><div><dt>Route agreement</dt><dd>12/13</dd></div><div><dt>RAGAS faithfulness</dt><dd>98.77%</dd></div>
               <div><dt>Retrieval precision / recall</dt><dd>88.41% / 76.69%</dd></div><div><dt>Median latency</dt><dd>4.12 s</dd></div></dl>
             <p>13 questions with adaptive depth. Faithfulness measures support in supplied evidence for nine cited answers. Retrieval metrics cover six retrieval-bearing questions. Latency excludes quota waits. Model review found eight passes and five partials.</p>
-            {repository && <a href={repository + '/blob/HEAD/evaluation/README.md#active-live-ragas-evaluation'}>Application methodology ↗</a>}
+            <a href={repository + '/blob/HEAD/evaluation/README.md#active-live-ragas-evaluation'}>Application methodology ↗</a>
           </article>
           <article>
             <h3>Retrieval benchmark</h3>
             <dl><div><dt>Recall@5 after reranking</dt><dd>48.7% → 68.9%</dd></div><div><dt>Precision@5 / Hit@5</dt><dd>46.7% / 100%</dd></div>
               <div><dt>MRR@10 / nDCG@5</dt><dd>0.922 / 0.851</dd></div></dl>
             <p>Strategy C at fixed cutoffs on 15 questions. Ten used search and five used fixed SQL filters. Model-reviewed labels informed strategy selection. Independent human validation is pending.</p>
-            {repository && <a href={repository + '#retrieval-benchmark'}>Retrieval methodology ↗</a>}
+            <a href={methodology}>Retrieval methodology and limitations ↗</a>
           </article>
         </div>
       </section>

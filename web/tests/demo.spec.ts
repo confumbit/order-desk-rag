@@ -25,7 +25,21 @@ test('six offline walkthroughs, evidence focus, and diagram paths', async ({page
   await expect(page.getByText('Live API offline')).toBeVisible();
   const accordions = page.locator('#examples details').filter({has: page.locator('summary .example-question')});
   await expect(accordions).toHaveCount(6);
-  await page.getByRole('link', {name: 'Open a worked example'}).click();
+  const repo = 'https://github.com/confumbit/order-desk-rag';
+  const github = page.getByRole('link', {name: 'GitHub', exact: true});
+  const worked = page.getByRole('link', {name: 'Open a worked example'});
+  await expect(github).toHaveAttribute('href', repo);
+  await expect(page.getByRole('link', {name: 'Methodology and limitations', exact: true}))
+    .toHaveAttribute('href', repo + '#retrieval-benchmark');
+  for (const item of [github, page.getByRole('heading', {name: 'Pharmacy RAG assistant with hybrid retrieval'}),
+    page.getByText('BM25 + pgvector search', {exact: false}), worked, page.getByLabel('Your question')]) {
+    await expect(item).toBeInViewport({ratio: 1});
+  }
+  expect(await page.evaluate(() => scrollY)).toBe(0);
+  await page.screenshot({path: info.outputPath('first-screen.png')});
+  await worked.press('Enter');
+  await expect(accordions.first().locator(':scope > summary')).toBeFocused();
+  await expect(accordions.first().locator('.answer-text')).toBeInViewport();
   await expect(accordions.first().getByText('Saved example · Synthetic illustration')).toBeVisible();
   await accordions.first().locator(':scope > summary').click();
   for (const row of await accordions.all()) {

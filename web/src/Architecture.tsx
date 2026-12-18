@@ -37,7 +37,18 @@ const labels: Record<Path, string> = {
   unsupported: 'Unsupported', reopen: 'Verified follow-up',
 };
 
-export function Architecture({ route, change }: { route: Path; change: (path: Path) => void }) {
+const layers = [
+  ['Interface', 'tree/main/web', 'React and TypeScript connect answers to evidence. Vite builds the app and Tailwind provides the style foundation.'],
+  ['API', 'blob/main/web_entry.py', 'Python and FastAPI validate each question and its recent context at POST /ask.'],
+  ['Data', 'blob/main/retrieval/search.py', 'Aiven PostgreSQL stores sales and reviewed chats. pgvector finds chats with similar meaning.'],
+  ['Ranking', 'blob/main/retrieval/lexical.py', 'BM25 matches words such as medicine names. RRF merges keyword and vector rankings without comparing raw scores.'],
+  ['Model', 'blob/main/tools/gemini.py', 'Gemini routes questions, embeds search queries, reranks chats and writes answers from the evidence.'],
+  ['Analytics', 'blob/main/tools/sql.py', 'Constrained read-only SQL computes totals over approved fields so counts cover the reporting scope.'],
+  ['Citations', 'blob/main/api.py', 'Turn-local citations link each answer to its own SQL results and messages, even when later answers reuse the same numbers.'],
+  ['Hosting', 'blob/main/tools/stage_web_demo.py', 'Vercel serves the interface and API on one origin so credentials stay on the server.'],
+];
+
+export function Architecture({ route, change, repository }: { route: Path; change: (path: Path) => void; repository: string }) {
   const [selected, select] = useState<string>('router');
   const active = ['question', 'router', ...paths[route]];
   const node = stages.find(stage => stage[0] === selected);
@@ -49,7 +60,14 @@ export function Architecture({ route, change }: { route: Path; change: (path: Pa
     </button>;
   }
   return <section id="architecture">
-    <h2>RAG architecture</h2>
+    <h2>How it works</h2>
+    <dl className="layers">
+      {layers.map(([label, file, description]) => <div key={label}>
+        <dt><a href={repository + '/' + file}>{label}<span className="sr-only"> code on GitHub</span></a></dt>
+        <dd>{description}</dd>
+      </div>)}
+    </dl>
+    <h3>RAG architecture</h3>
     <label className="path-picker">Highlight a workflow
       <select value={route} onChange={event => change(event.target.value as Path)}>
         {Object.entries(labels).map(([key, title]) => <option key={key} value={key}>{title}</option>)}
