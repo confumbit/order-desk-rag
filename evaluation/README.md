@@ -12,6 +12,27 @@ The second live run compares both sets of saved answers using the same RAGAS fai
 
 The assistant and judge share interpretation rules from `tools/sql.py`. Validated SQL relations determine which definitions accompany a result. Both receive the same rules for interpreting dialogue. These rules explain units and event meanings. Only the observed records can establish a particular amount or event. When definitions change, rescore saved answers in a new location using the updated context and compare them with fresh answers on the same cited cases. Keep the original scores for comparison. A new judge pass can also vary in how it splits and evaluates claims.
 
+## August buyer questions
+
+The assistant uses **Strategy C**. The router generates an English paraphrase, a plausible customer message, informal WhatsApp shorthand and an alternative expression. The original question stays in the search, including when it mixes languages. Each query combines exact cosine search and BM25. Reciprocal rank fusion (RRF, constant 60) combines the five rankings equally.
+
+Flash-Lite scores up to 50 candidates and chooses how many to include in the answer context in the same call. Narrow questions may need a single chat. Broader ones can draw on more conversations to cover distinct themes. The API reports how many chats supplied evidence. Answers can include totals for conditions counted directly by SQL. The benchmark below measured fixed cutoffs before adaptive selection was introduced.
+
+| Strategy | Precision@5 | Recall@5 | Recall@50 | Hit@5 | MRR@10 | nDCG@5 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| A · English, Hinglish and Tenglish, before reranking | 30.7% | 45.3% | **80.5%** | 86.7% | 0.710 | 0.573 |
+| C · Conversational English, before reranking | 33.3% | 48.7% | 77.7% | 86.7% | 0.796 | 0.640 |
+| A · Top 50 reranked | 44.0% | 67.2% | **80.5%** | 100% | 0.922 | 0.815 |
+| B · English and Tenglish, top 50 reranked | 44.0% | 67.2% | 78.3% | 100% | 0.889 | 0.803 |
+| **C · Conversational English, top 50 reranked** | **46.7%** | **68.9%** | 77.7% | 100% | **0.922** | **0.851** |
+| D · Three English variants and one adaptive variant, top 50 reranked | 46.7% | 68.9% | 77.5% | 100% | 0.917 | 0.847 |
+
+We chose C for the relevance and ordering of the first five examples. A retrieved more relevant evidence at depth 50. D selected Hinglish for every adaptive variant. The small difference between C and D needs validation on fresh questions.
+
+These are macro averages for ten retrieval questions and five questions with fixed SQL candidate filters. Copilot reviewed all 743 chats per question with targeted evidence checks. Full independent human review is pending. Precision@5 divides by five even when fewer than five relevant chats exist. Hit@5 measures whether any relevant chat appeared. The same questions informed strategy selection.
+
+The comparison reused cached variants, embeddings and overlapping relevance scores. Additional candidates were scored in batches. The application generates variants during routing and scores one question at a time, so results may differ. The benchmark isolates retrieval and leaves generated SQL, answer quality and end-to-end latency unmeasured.
+
 ## Synthetic Ragas suite
 
 The [30 synthetic-v4 questions](golden_dataset.jsonl) use [22 invented chats and seven signed sales lines](fixture.json). The fixture contains 18 request-items across 16 chats. Four requests have unresolved products. The v4 references were checked against the fixture by Codex. Human review remains pending.
