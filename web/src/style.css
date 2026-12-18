@@ -93,7 +93,9 @@ textarea::placeholder { color: var(--muted); }
 .source-messages li { padding: .55rem .65rem; border-radius: .3rem; background: var(--subtle); border: 1px solid transparent; }
 .source-messages li[aria-current] { background: var(--tint); border-color: var(--accent); }
 .source-messages p, .evidence-scroll blockquote { white-space: pre-wrap; }
-.message-reference { margin-inline-start: .5rem; font-size: .8rem; color: var(--accent); }
+.message-meta { display: flex; flex-wrap: wrap; align-items: baseline; gap: .15rem .55rem; }
+.message-meta time { font-size: .8rem; color: var(--muted); }
+.message-reference { font-size: .8rem; color: var(--accent); }
 
 .examples { margin-top: .7rem; border-top: 1px solid var(--line); }
 .examples > details { border-bottom: 1px solid var(--line); }

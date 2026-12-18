@@ -194,6 +194,7 @@ function App() {
                 if (example) example.open = true;
               }}>Open a worked example</a>
             </div>
+            <p className="workspace-detail">The live assistant uses a limited demo dataset and a free LLM API tier, which may affect answer quality.</p>
           </div>
           <span className="status" role="status">{status}</span>
         </div>

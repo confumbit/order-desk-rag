@@ -207,7 +207,8 @@ class PublicBoundaryTests(unittest.TestCase):
         turn.observe("retrieve_conversations", {"examples": [
             {"conversation_id": "b", "messages": [
                 {"message_id": "internal-0", "text": "Contact me at private@example.org", "is_from_me": False},
-                {"message_id": "internal-1", "text": "First", "is_from_me": True},
+                {"message_id": "internal-1", "text": "First", "is_from_me": True,
+                 "sent_at": "2026-08-10T10:42:00+05:30"},
             ]},
             {"conversation_id": "uncited", "messages": [
                 {"message_id": "internal-3", "text": "Uncited text", "is_from_me": False},
@@ -222,8 +223,8 @@ class PublicBoundaryTests(unittest.TestCase):
         self.assertEqual([c["example"] for c in result["citations"]], [1, 2])
         self.assertEqual(result["citations"][0]["message_index"], 1)
         self.assertEqual(result["conversations"][0], [
-            {"text": "Contact me at [redacted]", "speaker": "Customer"},
-            {"text": "First", "speaker": "Pharmacy"},
+            {"text": "Contact me at [redacted]", "speaker": "Customer", "sent_at": None},
+            {"text": "First", "speaker": "Pharmacy", "sent_at": "2026-08-10T10:42:00+05:30"},
         ])
         self.assertNotIn("Uncited text", public)
         self.assertEqual(result["sql"]["rows"], [[21]])

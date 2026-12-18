@@ -1,5 +1,5 @@
 export type Citation = { ref: number; quote: string; example?: number; message_index?: number | null };
-export type ConversationMessage = { text: string; speaker: string };
+export type ConversationMessage = { text: string; speaker: string; sent_at?: string | null };
 export type SqlEvidence = { summary: string; columns: string[]; rows: (string | number | null)[][]; truncated?: boolean };
 export type Step = { tool: string; status: 'completed' | 'failed'; detail?: string; elapsed_ms?: number };
 export type Answer = {

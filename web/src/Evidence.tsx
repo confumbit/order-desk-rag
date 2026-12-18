@@ -6,6 +6,11 @@ const toolName: Record<string, string> = {
   execute_sql: 'Read-only SQL', retrieve_conversations: 'Conversation retrieval',
 };
 
+const messageTime = new Intl.DateTimeFormat('en-IN', {
+  day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit',
+  timeZone: 'Asia/Kolkata', timeZoneName: 'short',
+});
+
 // Dialog composition adapted from the shadcn/ui Dialog pattern.
 export function Evidence({ result, saved = false, onReference }: {
   result: Answer; saved?: boolean; onReference?: (ref: string, button: HTMLButtonElement) => void;
@@ -84,12 +89,17 @@ function ReferenceContent({result, reference}: {result: Answer; reference: strin
   const citation = result.citations.find(item => String(item.ref) === reference);
   const messages = citation?.example ? result.conversations?.[citation.example - 1] : undefined;
   const sql = reference === 'SQL' ? result.sql : undefined;
-  if (messages?.length) return <ol className="source-messages">{messages.map((message, index) =>
-    <li key={index} aria-current={index === citation?.message_index ? 'true' : undefined}>
-      <strong>{message.speaker}</strong>
-      {index === citation?.message_index && <span className="message-reference">Cited message [{reference}]</span>}
+  if (messages?.length) return <ol className="source-messages">{messages.map((message, index) => {
+    const timestamp = message.sent_at ? Date.parse(message.sent_at) : NaN;
+    return <li key={index} aria-current={index === citation?.message_index ? 'true' : undefined}>
+      <div className="message-meta">
+        <strong>{message.speaker}</strong>
+        {Number.isFinite(timestamp) && <time dateTime={message.sent_at ?? undefined}>{messageTime.format(timestamp)}</time>}
+        {index === citation?.message_index && <span className="message-reference">Cited message [{reference}]</span>}
+      </div>
       <p>{message.text}</p>
-    </li>)}</ol>;
+    </li>;
+  })}</ol>;
   return citation ? <blockquote>{citation.quote}</blockquote> : sql ? <>
             <p>{sql.summary}</p>
             {result.scope.start && <p>{result.scope.start} through {result.scope.end}</p>}

@@ -178,6 +178,7 @@ class WebTurn:
                 messages.append(dict(
                     text=SENSITIVE.sub("[redacted]", message["text"]),
                     speaker="Pharmacy" if message["is_from_me"] else "Customer",
+                    sent_at=message.get("sent_at"),
                 ))
             conversations.append(messages)
         numbered = [dict(ref=c["ref"], quote=SENSITIVE.sub("[redacted]", c["quote"]),

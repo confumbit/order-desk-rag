@@ -85,7 +85,8 @@ test('memory eviction, explicit reset, repeated citations, and an independent ex
     return route.fulfill({json: answer({
       citations: [{ref: 1, quote: 'Reviewed example.', example: 1, message_index: 1}],
       conversations: [[{speaker: 'Customer', text: 'Earlier message'},
-        {speaker: 'Pharmacy', text: 'Reviewed example.'}, {speaker: 'Customer', text: 'Later message'}]],
+        {speaker: 'Pharmacy', text: 'Reviewed example.', sent_at: '2026-08-10T05:12:00Z'},
+        {speaker: 'Customer', text: 'Later message'}]],
     })});
   });
   await page.goto('/');
@@ -106,6 +107,10 @@ test('memory eviction, explicit reset, repeated citations, and an independent ex
   await current.getByRole('button', {name: 'View message 1'}).first().click();
   await expect(pane.getByRole('listitem')).toHaveCount(3);
   await expect(pane.locator('[aria-current="true"]')).toContainText('Reviewed example.');
+  const timestamp = pane.locator('[aria-current="true"] time');
+  await expect(timestamp).toHaveAttribute('datetime', '2026-08-10T05:12:00Z');
+  await expect(timestamp).toContainText('10:42');
+  await expect(pane.locator('time')).toHaveCount(1);
   await pane.getByRole('button', {name: 'Close evidence'}).click();
   await current.getByRole('button', {name: 'View message 9'}).click();
   await expect(pane.getByText('This reference is unavailable', {exact: false})).toBeVisible();
