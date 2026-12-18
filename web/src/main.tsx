@@ -168,7 +168,7 @@ function App() {
       <div className="shell header-inner">
         <a href="#main" className="brand">Pharmacy order desk</a>
         <nav aria-label="Main navigation">
-          <a href="#examples">Walkthroughs</a><a href="#architecture">Architecture</a><a href="#evaluation">Evaluation</a>
+          <a href="#examples">Example questions</a><a href="#architecture">Architecture</a><a href="#evaluation">Evaluation</a>
           {repository && <a href={repository}>Source</a>}
           <button className="button secondary" onClick={newChat}>New Chat</button>
         </nav>
@@ -179,7 +179,8 @@ function App() {
         <div className="section-line">
           <div>
             <h1 id="compose-title">Ask the order desk</h1>
-            <p className="workspace-scope">August 2026 · Sales and reviewed conversations</p>
+            <p className="workspace-scope">Demo · August 2026 sales and reviewed conversations</p>
+            <p className="section-guide">This demo uses a small dataset and free API tiers, so answer quality, speed and availability may be limited.</p>
           </div>
           <span className="status" role="status">{status}</span>
         </div>
@@ -220,7 +221,7 @@ function App() {
         {failure && <p className="failure" role="alert">{message(failure)} {retryAt > elapsed && <span>{Math.ceil((retryAt - elapsed) / 1000)} s remaining.</span>} <a href="#examples">Explore saved examples</a></p>}
         <div className="chat-transcript" aria-label="Live conversation" tabIndex={0} ref={transcript}>
           {!thread.turns.length && !thread.incomplete && pending === null && !failure &&
-            <p className="empty-chat">Answers appear here. <a href="#examples">Browse the saved walkthroughs</a>.</p>}
+            <p className="empty-chat">Answers appear here. <a href="#examples">Browse example questions</a>.</p>}
           {[...thread.turns, ...(thread.incomplete ? [thread.incomplete] : [])].map((turn, i) => <article className="live-turn" key={turn.question + i}>
             <h3>{turn.question}</h3><Evidence result={turn.result}
               onReference={(reference, origin) => setEvidence({result: turn.result, reference, origin})}/>
@@ -236,7 +237,7 @@ function App() {
       </section>
 
       <section id="examples">
-        <h2>Walkthroughs</h2>
+        <h2>Example questions</h2>
         <p className="section-guide">Open a saved question to inspect its answer and citations.</p>
         <div className="examples">
           {examples.map((example, index) => <details key={example.question}>
