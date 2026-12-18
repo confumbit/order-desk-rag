@@ -1,75 +1,87 @@
 # Pharmacy Intelligence RAG Assistant
 
-[![Open the live demo](https://img.shields.io/badge/Open_live_demo-00796B?style=for-the-badge&logo=vercel&logoColor=white)](https://order-desk-rag.vercel.app/)  [Explore six saved examples](https://order-desk-rag.vercel.app/#examples) · [How it works](#architecture) · [Results](#assistant-evaluation)
+[![Open the live demo](https://img.shields.io/badge/Open_live_demo-00796B?style=for-the-badge&logo=vercel&logoColor=white)](https://order-desk-rag.vercel.app/)  **[Explore six saved examples](https://order-desk-rag.vercel.app/#examples)** · [Evaluation](#assistant-evaluation) · [Architecture](#architecture)
 
-**What were customers asking for in conversations we never replied to?**
+**August net sales for Rejunet Tab 10 S were seven tablets. One customer asked for 50 on WhatsApp.** This assistant pairs **constrained Text-to-SQL** over sales records with **hybrid RAG** over multilingual conversations so pharmacy buyers can investigate demand that sales reports miss.
 
-In the [saved walkthrough](https://order-desk-rag.vercel.app/#examples), read-only SQL finds **233 conversations** with no pharmacy reply. Hybrid RAG selects **40 of those chats** for review. A buyer can open the cited messages to see requests for eye drops and questions about delivery. The examples illustrate individual needs without estimating how common they were.
+**LLM reranking raised Recall@5 from 48.7% to 68.9%** on 15 buyer questions. All 15 returned at least one relevant conversation in the top five.
 
-The assistant combines **28,462 sales and return lines** with **4,688 WhatsApp messages across 743 conversations** in English, Hinglish and Tenglish. The August 2026 snapshot supports questions about demand and reported shortages. It cannot establish current stock or attribute a sale to a chat.
+The August 2026 dataset covers **28,462 sales and return lines** and **4,688 messages across 743 conversations** in English, Hinglish and Tenglish.
 
-## Assistant evaluation
+## One question, two sources
 
-**Reranking raised Recall@5 from 48.7% to 68.9%** on 15 buyer questions. Every question had at least one relevant conversation in the first five results.
+> How well did Rejunet tablets sell, and did customers have to wait for them?
 
-A separate **13-question end-to-end evaluation** tested when to query sales, search chats, combine both, ask for clarification or explain a data gap.
-
-| Final single-turn run | Result |
+| Source | What the buyer learns |
 |---|---|
-| Correct workflow | 12 of 13 |
-| Answer quality, model-reviewed | 8 complete, 5 partial, 0 failed |
-| RAGAS faithfulness | 98.77% across 9 cited answers |
-| Retrieval precision / recall | 88.41% / 76.69% across 6 questions at adaptive depth |
-| Median response time | 4.12 seconds locally, excluding quota waits |
+| Point-of-sale records | August net sales were **7 tablets (₹67.19)** for Rejunet Tab 10 S and **6 tablets (₹54.00)** for Rejunet OD. The two variants stay separate. |
+| WhatsApp conversation | Staff initially said Rejunet was unavailable. A customer requested **50 tablets** and staff suggested collection the next day. The chat never confirmed pickup. |
 
-**Why five partial answers?** Faithfulness measures whether evidence supports the claims made. A response can cite a valid discount negotiation and still miss other ways customers asked for a better price. All six conversation questions overlapped retrieval tuning. [Evaluation method and limitations](evaluation/README.md#active-live-ragas-evaluation)
+The buyer can flag Rejunet for a replenishment review. The records don’t link the request to a sale, so subtracting seven from 50 would overstate what we know about unmet demand.
 
-## Architecture
-
-The [React and TypeScript interface](web/) sends the question and up to three recent exchanges to [FastAPI](api.py). Gemini chooses a route. Each request can use at most two tools, one at a time.
-
-```mermaid
-flowchart TD
-    Q[Question and recent turns] --> R[Gemini router]
-    R -->|Ambiguous or unsupported| C[Clarify or explain the gap]
-    R -->|Structured or mixed question| S[Validated read-only SQL]
-    R -->|Conversation search| X[Original question + four English variants]
-    S -->|SQL only| A[Generate answer]
-    S -->|Mixed| F[Apply chat filter or use product names]
-    F --> X
-    X --> B[BM25 keyword search]
-    X --> D[pgvector similarity search]
-    B --> M[Reciprocal rank fusion]
-    D --> M
-    M --> K[Flash-Lite reranks up to 50 chats and selects how many to read]
-    R -->|Verified follow-up| O[Reopen cited example]
-    K --> E[Selected dialogue and any SQL evidence]
-    O --> E
-    E --> A
-    A --> V[Check citations and display sources]
-```
-
-[Inspect the interactive workflow](https://order-desk-rag.vercel.app/#architecture) · [SQL safeguards](tools/sql.py) · [Retrieval code](retrieval/search.py) · [Routing and reranking](tools/gemini.py)
+[Inspect the SQL results and cited messages](https://order-desk-rag.vercel.app/#worked-example) in the first saved example. Saved examples work even when live AI access is limited.
 
 ## Retrieval benchmark
 
-With the same queries and candidates, reranking moved more relevant conversations into the first five results.
-
-| Strategy | Precision@5 | Recall@5 | Hit@5 | MRR@10 | nDCG@5 |
+| Same queries and candidates | Precision@5 | Recall@5 | Hit@5 | MRR@10 | nDCG@5 |
 |---|---:|---:|---:|---:|---:|
-| BM25 + dense search with rank fusion | 33.3% | 48.7% | 86.7% | 0.796 | 0.640 |
-| **With Gemini reranking** | **46.7%** | **68.9%** | **100%** | **0.922** | **0.851** |
+| BM25 + dense retrieval with rank fusion | 33.3% | 48.7% | 86.7% | 0.796 | 0.640 |
+| **After Gemini reranked the top 50** | **46.7%** | **68.9%** | **100%** | **0.922** | **0.851** |
 
-Ten questions used search alone and five used fixed SQL filters. These fixed-cutoff results use model-reviewed labels and informed strategy selection. Independent human validation is pending. [Compare all four strategies](evaluation/README.md#august-buyer-questions)
+**Why English query expansion?** I kept the original question in its own language and added four conversational English variants. Expanding into Hinglish and Tenglish too found more evidence at depth 50 (80.5% vs. 77.7% recall), but English expansion ranked relevant chats higher in the first five results (0.851 vs. 0.815 nDCG@5 after reranking).
 
-## Run locally
+The [four-strategy comparison](evaluation/README.md#august-buyer-questions) used ten search questions and five with fixed SQL filters. These model-reviewed labels informed strategy selection. Independent human validation is pending.
 
-The [hosted demo](https://order-desk-rag.vercel.app/) includes saved walkthroughs that work when live questions are unavailable. The local interface uses synthetic examples and needs no credentials.
+## Assistant evaluation
 
-```sh
-cd web
-npm ci
-npm run dev -- --host 127.0.0.1
+The final local run tested 13 single-turn questions across SQL, conversation search, combined lookup, clarification and unsupported requests.
+
+| Measure | Result | What was checked |
+|---|---:|---|
+| Routing accuracy | **12/13** | Expected workflow selected |
+| Answer quality | **8 complete, 5 partial** | Model review against reference answers and evidence |
+| RAGAS faithfulness | **98.77%** | Mean claim support across 9 cited answers |
+| Adaptive retrieval | **88.41% precision, 76.69% recall** | Actual evidence selected for 6 questions |
+| Median latency | **4.12 s** | Local application time excluding quota waits |
+
+**A supported answer can still be incomplete.** The assistant cited best-price and percentage-discount requests but missed other negotiation patterns. All six conversation questions overlapped retrieval tuning, so the [evaluation](evaluation/README.md#active-live-ragas-evaluation) measures regression performance on familiar questions.
+
+## Architecture
+
+The [React and TypeScript client](web/src/client.ts) sends up to three recent exchanges to [FastAPI](api.py). One [Gemini call](tools/gemini.py) resolves follow-ups, chooses a workflow and generates search variants when needed. The server allows at most two sequential tool calls.
+
+```mermaid
+flowchart TD
+    Q[Question + recent turns] --> R[Resolve references and route]
+    R -->|No lookup| C[Clarify or explain a data gap]
+    R -->|Structured or mixed| S[Validate and run read-only SQL]
+    R -->|Search| X[Original query + four English variants]
+    S -->|Mixed| F[Apply chat filter or product terms]
+    F --> X
+    X --> B[BM25 keyword search]
+    X --> D[pgvector cosine search]
+    B --> M[Reciprocal rank fusion]
+    D --> M
+    M --> P[Prioritize medicine matches]
+    P --> K[Flash-Lite reranking and adaptive selection]
+    R -->|Cited follow-up| O[Verify and reopen example]
+    O --> E[Gather dialogue and any SQL evidence]
+    K --> E
+    S -->|SQL only| A[Generate answer]
+    E --> A
+    A --> V[Check references and display citations]
 ```
 
-[Python demo and tests](docs/operations.md#offline-demo-and-tests) · [Live API setup](docs/operations.md#local-question-api) · [Deployment](docs/operations.md#portfolio-demo)
+- **[Count requests once](tools/sql.py).** A chat can contain several products and repeated follow-ups. Each distinct product request has an original mention. SQL counts those originals, keeping unanswered requests separate from conversations with no staff reply.
+- **[Hybrid retrieval](retrieval/search.py).** BM25 matches terms such as product strengths. Exact cosine search in pgvector finds semantically similar messages. Reciprocal rank fusion (RRF) combines both rankings per query, then merges the five conversation lists. SQL filters apply to both searches before ranking.
+- **[Adaptive retrieval](tools/conversations.py).** Gemini Flash-Lite scores up to 50 chats and chooses the evidence depth in one call. An invalid ranking response falls back to the first five available chats in hybrid order.
+
+## Deployment and safeguards
+
+The [Vercel demo](https://order-desk-rag.vercel.app/) runs against PostgreSQL on Aiven. A [SQL parser](tools/sql.py) checks tables, columns and operations against an allowlist before execution in a read-only transaction with a five-second statement timeout.
+
+[Conversational memory](web_entry.py) uses expiring, session-bound references to reopen evidence. The server checks access, dates and the approved data version. [Passage hashes](retrieval/snapshot.py) verify reviewed text, and the web API redacts sensitive fields and hides internal message IDs.
+
+[Shared quotas](tools/hosted_quota.py) coordinate provider budgets across instances. [Backend tests](tools/test_web_demo.py) cover forged references, scope changes and quota failures. [Browser tests](web/tests/demo.spec.ts) exercise the interface with mocked API responses.
+
+[Run the local UI](docs/operations.md#local-preview) · [Python demo and offline tests](docs/operations.md#offline-demo-and-tests) · [Live API setup](docs/operations.md#local-question-api) · [Deployment guide](docs/operations.md#release-to-vercel-hobby)
