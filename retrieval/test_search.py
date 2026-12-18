@@ -2,8 +2,10 @@
 from datetime import date, datetime, timezone
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 from retrieval.search import SearchIndex, chunk_id
+from retrieval.medicine import MedicineResolver
 
 
 class FakeDB:
@@ -20,6 +22,9 @@ class FakeDB:
 
 
 class FakeMedicine:
+    def raw_for_code(self, code):
+        return set()
+
     def resolve(self, query):
         return dict(recognized=query == 'sample 100', codes={'X'}, raw_names={'Sample 100'})
 
@@ -98,6 +103,27 @@ class SearchTests(unittest.TestCase):
         self.index.medicine_matches(db,'',allowed={'a'},item_code='X',
                                     start=date(2026,8,2),end=date(2026,8,2))
         self.assertEqual(db.calls[0][1], (['a'],['X'],[]))
+
+    def test_phrase_lookup_keeps_original_query_and_strength(self):
+        self.index.medicine = MedicineResolver([('X', 'Sample 100', 'Sample 100')],
+                                              ['Sample 100', 'Sample 200'])
+        db = MedicineDB([self.a, self.a1, self.b])
+        with patch.object(self.index.lexical, 'rank', wraps=self.index.lexical.rank) as lexical:
+            result = self.index.rank(db, 'show Sample 100 please', self.vector,
+                                     allowed={'a', 'b'}, medicine_phrases=['Sample 100'])
+        self.assertEqual(lexical.call_args.args[0], 'show Sample 100 please')
+        self.assertEqual(result['hybrid_sql'][0], 'b')
+        matches = self.index.medicine_matches(db, 'show Sample 100 please', allowed={'a', 'b'},
+                                              medicine_phrases=['Sample'])
+        self.assertEqual([r['mention_id'] for r in matches], ['m1'])
+
+    def test_code_includes_unresolved_spelling_but_never_another_sku(self):
+        self.index.medicine = MedicineResolver([('A', 'Sample 100', '')],
+                                              ['Sammple 100', 'Sammple 200'])
+        db = MedicineDB([])
+        matches = self.index.medicine_matches(db, '', allowed={'a','b'}, item_code='A')
+        self.assertEqual(db.calls[0][1], (['a','b'], ['A'], ['sammple 100']))
+        self.assertEqual([r['mention_id'] for r in matches], ['m1'])
 
 
 if __name__ == '__main__':

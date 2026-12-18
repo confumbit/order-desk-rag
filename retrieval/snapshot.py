@@ -20,6 +20,7 @@ class Passage:
     ids: tuple[str, ...]
     text: str
     content_hash: str
+    bodies: tuple[str, ...]
 
 
 # The published v5 messages use display aliases. The embedded passages use
@@ -43,24 +44,26 @@ def _placeholders(episode, mid, text):
 def _render(episode, ids, lines, digest):
     for restore in (False, True):
         output = []
+        bodies = []
         for mid in ids:
             speaker, text = lines[episode, mid]
             if restore:
                 text = _placeholders(episode, mid, text)
             output.append(f"{speaker}: {text}")
+            bodies.append(text)
         passage = "\n".join(output)
         if hashlib.sha256(passage.encode()).hexdigest() == digest:
-            return passage
+            return passage, tuple(bodies)
     raise ValueError("Published passage does not match reviewed content hash")
 
 
 def reconstruct(chunks, messages, version):
     metadata, lines = {}, {}
     ordered = defaultdict(list)
-    for episode, mid, sent, text, stamp, seq in messages:
+    for episode, mid, sent, text, stamp, seq, *reply in messages:
         if (episode, mid) in lines:
             raise ValueError("Duplicate message")
-        metadata[episode, mid] = sent, stamp, seq
+        metadata[episode, mid] = (sent, stamp, seq, *reply)
         lines[episode, mid] = ("store" if sent else "customer", POINT.sub(r"[Location: \1]", text))
         ordered[episode].append(mid)
     parts, covered = [], set()
@@ -76,8 +79,8 @@ def reconstruct(chunks, messages, version):
         start = source.index(ids[0])
         if source[start:start + len(ids)] != list(ids):
             raise ValueError("Chunk evidence out of sequence")
-        text = _render(episode, ids, lines, digest)
-        parts.append(Passage(episode, pos, tuple(ids), text, digest))
+        text, bodies = _render(episode, ids, lines, digest)
+        parts.append(Passage(episode, pos, tuple(ids), text, digest, bodies))
         covered.update((episode, mid) for mid in ids)
     if not parts or covered != set(metadata):
         raise ValueError("Incomplete published message coverage")
@@ -100,7 +103,7 @@ def load_snapshot(db, version=None):
         if not episodes or episodes != {r[0] for r in db.execute(
                 "SELECT conversation_id FROM public.conversations").fetchall()}:
             raise ValueError("Incomplete published conversation coverage")
-        messages = db.execute("""SELECT conversation_id,message_id,is_from_me,content,sent_at,source_sequence
+        messages = db.execute("""SELECT conversation_id,message_id,is_from_me,content,sent_at,source_sequence,reply_to_id
             FROM public.messages ORDER BY conversation_id,source_sequence""").fetchall()
         parts, metadata = reconstruct(chunks, messages, version)
         products = db.execute("SELECT code,canonical_name,product_name FROM public.products").fetchall()

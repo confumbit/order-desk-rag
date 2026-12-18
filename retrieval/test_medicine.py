@@ -23,6 +23,34 @@ class MedicineTests(unittest.TestCase):
     def codes(self, query):
         return self.r.resolve(query)["codes"]
 
+    def test_misspellings_keep_strength_variant_and_form(self):
+        self.assertEqual(self.codes("Show Dollo 650 tablets"), {"d650t"})
+        self.assertEqual(self.codes("Temla 40"), {"t40"})
+        self.assertEqual(self.codes("Ecosprinn AV 75"), {"ea"})
+        self.assertFalse(self.codes("Dollo 750"))
+        self.assertFalse(self.codes("Tellma 4"))
+        self.assertEqual(self.r.resolve("Unlistd syrup")["raw_names"], {"Unlisted syrup"})
+
+    def test_spelling_on_stored_side_and_code_lookup(self):
+        resolver = MedicineResolver([("A", "Dolo 650 tab", "Dolo 650 tab")],
+                                    ["Dollo 650", "Dollo 500", "Dollo 650 syrup"])
+        self.assertEqual(resolver.raw_for_code("A"), {"Dollo 650"})
+        self.assertEqual(resolver.raw_for_code("B"), set())
+        self.assertEqual(resolver.resolve("Dolo 650")["raw_names"], {"Dollo 650", "Dollo 650 syrup"})
+        self.assertTrue(resolver.conflicts("Dolo 650", "Dollo 500"))
+
+    def test_ambiguous_spellings_and_real_brands(self):
+        resolver = MedicineResolver([("X", "Dolo 650", ""), ("Y", "Dola 650", "")], [])
+        self.assertEqual(resolver.resolve("Dolo 650")["codes"], {"X"})
+        self.assertFalse(resolver.resolve("Doli 650")["codes"])
+
+    def test_strength_resolves_tie_and_keeps_exact_raw_match(self):
+        resolver = MedicineResolver([("X", "Dolo 650", ""), ("Y", "Dolly 20", "")],
+                                    ["Dollo 650", "Dollo 500"])
+        match = resolver.resolve("Show Dollo 650")
+        self.assertEqual(match["codes"], {"X"})
+        self.assertEqual(match["raw_names"], {"Dollo 650"})
+
     def test_strength_form_and_attached(self):
         self.assertEqual(self.codes("Do you have Dolo650?"), {"d650t", "d650s"})
         self.assertEqual(self.codes("Dolo 650 TAB"), {"d650t"})

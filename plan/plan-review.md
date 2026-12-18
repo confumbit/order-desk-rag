@@ -1,6 +1,6 @@
 # Pharmacy order desk — revised first release
 
-Historical review. Start with the [roadmap](roadmap.md) for current work and progress. Consult the [architecture](architecture.md) and [Phase 1 mapping](phase-1-migration.md) for implementation.
+Historical review. The [two-tool architecture](architecture.md#4-application-and-api) supersedes earlier proposals. Start with the [roadmap](roadmap.md) for current work and progress. Consult the [architecture](architecture.md) and [Phase 1 mapping](phase-1-migration.md) for implementation.
 
 This historical companion to architecture.md assumes WhatsApp history and item-wise sales are available. Verify the date range, sales granularity, catalogue and distributor files before promising features. Start with a weekly purchasing review and an inquiry follow-up report. Give the assistant access to the same tested metrics as the reports.
 

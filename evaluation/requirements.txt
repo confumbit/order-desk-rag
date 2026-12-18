@@ -1,2 +1,4 @@
 ragas==0.4.4
 rank-bm25==0.2.2
+pglast==8.9
+tzdata==2026.6; sys_platform == "win32"

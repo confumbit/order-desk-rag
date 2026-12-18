@@ -27,7 +27,10 @@ class SnapshotTests(unittest.TestCase):
         db.execute.return_value.fetchall.side_effect = [
             [("v",)], [self.chunk], [("test",)], self.messages, [], []
         ]
+        self.messages[1] += ("a",)
         index = SearchIndex.load(db)
+        refs = index.citations("test", allowed={"test"})["messages"]
+        self.assertEqual(refs[1]["reply_to_message_id"], "a")
         self.assertEqual(index.texts, {"test": self.text})
         self.assertIn("READ ONLY", db.execute.call_args_list[0].args[0])
         self.assertNotIn("AABBCCDD", str(index.citations("test", allowed={"test"})))

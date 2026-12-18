@@ -4,6 +4,7 @@ import hashlib
 import http.client
 import json
 import math
+import os
 from pathlib import Path
 import time
 
@@ -54,11 +55,20 @@ def reserve() -> None:
     (CACHE / f"attempt-{len(attempts):03}").touch(exist_ok=False)
 
 
+def api_key():
+    key = os.environ.get("GAI_API_KEY", "").strip()
+    if not key and (ROOT / ".env").is_file():
+        key = next((s.split("=", 1)[1].strip().strip('"').strip("'")
+                    for s in (ROOT / ".env").read_text(encoding="utf-8-sig").splitlines()
+                    if s.startswith("GAI_API_KEY=")), "")
+    if not key:
+        raise RuntimeError("Gemini configuration missing")
+    return key
+
+
 def embed(group, *, reserve_fn=reserve):
     """Send an explicitly approved synthetic batch. No automatic retries."""
-    key = next(s.split("=", 1)[1].strip().strip('"').strip("'")
-               for s in (ROOT / ".env").read_text(encoding="utf-8-sig").splitlines()
-               if s.startswith("GAI_API_KEY="))
+    key = api_key()
     payload = {"requests": [dict(model="models/" + MODEL, outputDimensionality=768,
                                  content=dict(parts=[dict(text=t)])) for _, t in group]}
     conn = http.client.HTTPSConnection("generativelanguage.googleapis.com", timeout=75)

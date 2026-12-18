@@ -34,13 +34,6 @@ SKU_PROBES = (
 )
 
 
-def sku_cases(tables):
-    products = tables["products"]
-    mentions = tables["medicine_mentions"]
-    names = {row[0]: row[1] for row in products}
-    return sku_cases_from_evidence((row[1], row[5], names.get(row[5])) for row in mentions)
-
-
 def sku_cases_from_evidence(evidence):
     """Build weak labels from episode, item code and canonical product name."""
     evidence = list(evidence)
@@ -92,17 +85,11 @@ def run(*, embed_network=False):
             evidence = db.execute("""SELECT DISTINCT m.conversation_id,m.item_code,p.canonical_name
                 FROM public.medicine_mentions m JOIN public.products p ON p.code=m.item_code
                 WHERE m.conversation_id=ANY(%s)""", (sorted(index.days),)).fetchall()
-        parts = sorted(index.parts.values(), key=lambda p: (p.episode, p.position))
-        by_episode = {}
-        for part in parts:
-            by_episode.setdefault(part.episode, []).append(part.text)
-        texts = {episode: "\n".join(chunks) for episode, chunks in by_episode.items()}
-
         # Form all labels before requesting vectors or ranking.
-        probes = [(group, query, {eid for eid, text in texts.items() if predicate(text)})
+        probes = [(group, query, {eid for eid, text in index.texts.items() if predicate(text)})
                   for group, query, predicate in cases()]
         probes.extend(sku_cases_from_evidence(evidence))
-        del evidence, texts, by_episode
+        del evidence
         vectors = embed_queries([query for _, query, _ in probes], allow_network=embed_network)
         if len(vectors) != len(probes):
             raise ValueError("Incomplete query embeddings")

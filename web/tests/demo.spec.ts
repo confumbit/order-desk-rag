@@ -1,0 +1,191 @@
+import { expect, test } from '@playwright/test';
+import type { Page } from '@playwright/test';
+import type { Answer } from '../src/client';
+
+test.beforeEach(async ({page}) => {
+  await page.route('http://demo.test/', route => route.fulfill({path: 'dist/index.html'}));
+  await page.route(/^http:\/\/demo\.test\/assets\/index-[\w-]+\.(?:css|js)$/, route =>
+    route.fulfill({path: 'dist' + new URL(route.request().url()).pathname}));
+});
+
+async function ready(page: Page) {
+  await page.route('**/demo-status', route => route.fulfill({json: {state: 'ready'}}));
+}
+
+function answer(overrides: Partial<Answer> = {}): Answer {
+  return {answer: 'A result. [1] Again [1]. Missing [9]. <img src=x>', citations: [{ref: 1, quote: 'Reviewed example.'}],
+    tools: ['retrieve_conversations'], outcome: 'answered', scope: {retrieved_episodes: 1}, limitations: [], ...overrides};
+}
+
+test('six offline walkthroughs, evidence focus, and diagram paths', async ({page}, info) => {
+  const apiRequests: string[] = [];
+  await page.route('**/demo-status', route => route.abort());
+  await page.route('**/ask', route => { apiRequests.push(route.request().url()); return route.abort(); });
+  await page.goto('/');
+  await expect(page.getByText('Live API offline')).toBeVisible();
+  const accordions = page.locator('#examples details').filter({has: page.locator('summary .example-question')});
+  await expect(accordions).toHaveCount(6);
+  for (const row of await accordions.all()) {
+    const toggle = row.locator(':scope > summary');
+    await toggle.focus();
+    await page.keyboard.press('Enter');
+    await expect(row.getByText('Saved example · Synthetic illustration')).toBeVisible();
+  }
+  const message = accordions.first().getByRole('button', {name: 'View message 1'});
+  await message.focus();
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('dialog').getByText('Rejunet plain tablet, 10 chahiye.')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(message).toBeFocused();
+  await accordions.first().getByRole('link', {name: 'Show workflow'}).click();
+  await expect(page.getByLabel('Highlight a workflow')).toHaveValue('combined');
+  for (const option of ['sql', 'search', 'combined', 'clarify', 'unsupported', 'filtered', 'reopen']) {
+    await page.getByLabel('Highlight a workflow').selectOption(option);
+    await expect(page.locator('.path-text')).toBeVisible();
+  }
+  await page.getByRole('button', {name: 'BM25 keyword search'}).focus();
+  await page.keyboard.press('Enter');
+  await expect(page.getByText('Lexical search ranks')).toBeVisible();
+  expect(apiRequests).toEqual([]);
+  expect(await page.locator('body').evaluate(body => body.scrollWidth)).toBeLessThanOrEqual(info.project.use.viewport!.width);
+  for (const row of await accordions.all()) await row.locator(':scope > summary').click();
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await page.screenshot({path: info.outputPath('portfolio.png'), fullPage: true});
+  if (info.project.name === 'desktop') {
+    await page.setViewportSize({width: 1440, height: 1470});
+    await accordions.first().locator(':scope > summary').evaluate(summary => (summary as HTMLElement).click());
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await page.screenshot({path: info.outputPath('portfolio-preview.png'), animations: 'disabled'});
+  }
+});
+
+test('memory eviction, explicit reset, repeated citations, and an independent example thread', async ({page}) => {
+  await ready(page);
+  const requests: {question: string; history: {question: string}[]}[] = [];
+  await page.route('**/ask', route => {
+    requests.push(route.request().postDataJSON());
+    return route.fulfill({json: answer({
+      citations: [{ref: 1, quote: 'Reviewed example.', example: 1, message_index: 1}],
+      conversations: [[{speaker: 'Customer', text: 'Earlier message'},
+        {speaker: 'Pharmacy', text: 'Reviewed example.'}, {speaker: 'Customer', text: 'Later message'}]],
+    })});
+  });
+  await page.goto('/');
+  await expect(page.getByText('Live questions available')).toBeVisible();
+  expect(requests).toHaveLength(0);
+  const composer = page.getByRole('textbox', {name: 'Your question'});
+  for (const i of [1, 2, 3, 4, 5]) {
+    await composer.fill('Question ' + i);
+    await composer.press('Enter');
+    await expect(page.getByRole('heading', {name: 'Question ' + i})).toBeVisible();
+  }
+  expect(requests[4].history.map(turn => turn.question)).toEqual(['Question 2', 'Question 3', 'Question 4']);
+  const current = page.locator('.live-turn').last();
+  await expect(page.locator('.live-turn')).toHaveCount(5);
+  const pane = page.getByRole('complementary', {name: 'Source evidence'});
+  await expect(current.getByRole('button', {name: 'View message 1'})).toHaveCount(2);
+  await expect(current.locator('img')).toHaveCount(0);
+  await current.getByRole('button', {name: 'View message 1'}).first().click();
+  await expect(pane.getByRole('listitem')).toHaveCount(3);
+  await expect(pane.locator('[aria-current="true"]')).toContainText('Reviewed example.');
+  await pane.getByRole('button', {name: 'Close evidence'}).click();
+  await current.getByRole('button', {name: 'View message 9'}).click();
+  await expect(pane.getByText('This reference is unavailable', {exact: false})).toBeVisible();
+  await page.getByRole('button', {name: 'Close evidence'}).click();
+  const first = page.locator('#examples > .examples > details').first();
+  await first.locator(':scope > summary').click();
+  await first.getByRole('button', {name: 'Run live'}).click();
+  const conversation = page.getByRole('combobox', {name: 'Conversation', exact: true});
+  await expect(conversation).toHaveValue('1');
+  await expect(page.locator('.live-turn')).toHaveCount(1);
+  expect(requests.at(-1)?.history).toEqual([]);
+  await conversation.selectOption('0');
+  await expect(page.getByRole('heading', {name: 'Question 5'})).toBeVisible();
+  await page.getByRole('button', {name: 'New Chat'}).click();
+  await expect(page.locator('.live-turn')).toHaveCount(0);
+  await expect(composer).toBeFocused();
+  await composer.fill('After reset');
+  await composer.press('Enter');
+  await expect(page.getByRole('heading', {name: 'After reset'})).toBeVisible();
+  expect(requests.at(-1)?.history).toEqual([]);
+  await page.reload();
+  await expect(page.locator('.live-turn')).toHaveCount(0);
+});
+
+test('carry resolved choices through eviction while displaying the buyer’s words', async ({page}) => {
+  await ready(page);
+  const script = [
+    ['Rank sales', 'Rank sales', 'Which measure?'],
+    ['Revenue', 'Rank sales by revenue', 'Which period?'],
+    ['First week', 'Rank first-week sales by revenue', 'Which category?'],
+    ['Tablets', 'Rank first-week tablet sales by revenue', 'How many?'],
+    ['Three', 'Top three tablets by first-week revenue', 'Ranking returned'],
+    ['How many chats had no reply?', 'How many chats had no reply?', 'Count returned'],
+    ['What was total revenue?', 'What was total revenue?', 'Total returned'],
+  ];
+  const histories: string[][] = [];
+  await page.route('**/ask', route => {
+    const [, history_question, reply] = script[histories.length];
+    histories.push(route.request().postDataJSON().history.map((turn: {question: string}) => turn.question));
+    return route.fulfill({json: answer({history_question, answer: reply,
+      outcome: reply.endsWith('?') ? 'clarify' : 'answered'})});
+  });
+  await page.goto('/');
+  await expect(page.getByText('Live questions available')).toBeVisible();
+  const composer = page.getByRole('textbox', {name: 'Your question'});
+  for (const [index, [question]] of script.entries()) {
+    await composer.fill(question);
+    await composer.press('Enter');
+    await expect(page.locator('.live-turn h3').last()).toHaveText(question);
+    expect(histories[index]).toEqual(script.slice(Math.max(0, index - 3), index).map(row => row[1]));
+  }
+});
+
+test('quota, outages, evidence shapes, and reset during a pending request', async ({page}) => {
+  await ready(page);
+  await page.goto('/');
+  const composer = page.getByRole('textbox', {name: 'Your question'});
+  const send = async (question: string) => {
+    await composer.fill(question);
+    await page.getByRole('button', {name: 'Ask live'}).click();
+  };
+  for (const [error, status, copy] of [
+    ['provider_limit', 429, 'Free-tier capacity'], ['daily_limit', 429, 'Today’s free demo allowance'],
+    ['assistant_unavailable', 503, 'Live answers are temporarily unavailable'],
+    ['invalid_dates', 422, 'Choose dates within'],
+  ] as const) {
+    await page.route('**/ask', route => route.fulfill({status, json: {error}}), {times: 1});
+    await send('Keep this draft');
+    await expect(page.getByRole('alert')).toContainText(copy);
+    await expect(composer).toHaveValue('Keep this draft');
+  }
+  const shapes: Partial<Answer>[] = [
+    {answer: 'Which measure?', outcome: 'clarify', tools: [], citations: []},
+    {answer: 'Outside scope.', outcome: 'unsupported', tools: [], citations: []},
+    {answer: 'No supporting evidence.', outcome: 'incomplete', tools: [], citations: []},
+    {answer: '1. Product ₹1,000.50 [SQL]', tools: ['execute_sql'], citations: [],
+      sql: {summary: 'Net sales', columns: ['INR'], rows: [['₹1,000.50']], truncated: true}},
+    {answer: 'Mixed evidence [SQL] [1]', tools: ['execute_sql', 'retrieve_conversations']},
+  ];
+  for (const shape of shapes) {
+    await page.route('**/ask', route => route.fulfill({json: answer(shape)}), {times: 1});
+    await send('Test ' + shape.answer);
+    await expect(page.locator('.live-turn').last().locator('.answer-text')).toContainText(shape.answer!.split(' [')[0]);
+  }
+  let release!: () => void;
+  const delay = new Promise<void>(resolve => { release = resolve; });
+  await page.route('**/ask', async route => {
+    await delay;
+    await route.fulfill({json: answer({answer: 'Late answer'})}).catch(() => {});
+  }, {times: 1});
+  await send('Pending question');
+  await expect(page.getByText('Waiting for an answer…')).toBeVisible();
+  await page.getByRole('button', {name: 'New Chat'}).click();
+  release();
+  await expect(page.locator('.live-turn')).toHaveCount(0);
+  await expect(composer).toHaveValue('');
+  await page.route('**/ask', route => route.fulfill({status: 429, headers: {'Retry-After': '60'},
+    json: {error: 'minute_limit'}}), {times: 1});
+  await send('Quota question');
+  await expect(page.getByRole('alert')).toContainText('remaining.');
+});

@@ -115,10 +115,24 @@ def _compatible(a: tuple, b: tuple) -> bool:
                for (x, u), (y, v) in zip(a, b))
 
 
+def _one_edit(a: str, b: str) -> bool:
+    """One insertion, deletion, substitution or adjacent transposition."""
+    if len(a) > len(b):
+        a, b = b, a
+    if len(b) - len(a) > 1:
+        return False
+    i = next((i for i, (x, y) in enumerate(zip(a, b)) if x != y), len(a))
+    if len(a) != len(b):
+        return a[i:] == b[i + 1:]
+    return i < len(a) and (a[i + 1:] == b[i + 1:] or
+                           a[i:i + 2] == b[i:i + 2][::-1] and a[i + 2:] == b[i + 2:])
+
+
 class MedicineResolver:
     """Match names supplied by the caller. No external catalogue is consulted."""
 
     def __init__(self, products: list[tuple[str, str, str]], raw_names: list[str]):
+        self.catalogue = {str(c): canonical or product for c, canonical, product in products}
         self._products: list[tuple[str, _Name]] = []
         self._raw: list[tuple[str, _Name]] = []
         self._exact_raw: dict[str, set[str]] = {}
@@ -153,6 +167,13 @@ class MedicineResolver:
 
         self._products = [(code, normalize(name)) for code, name in self._products]
         self._raw = [(raw, normalize(name)) for raw, name in self._raw]
+        self._brands = {name.stem[0] for _, name in self._products}
+        self._observed = {name.stem[0] for _, name in self._raw}
+        self._by_length = {}
+        for brand in self._brands | self._observed:
+            if brand.isalpha() and len(brand) >= 3:
+                self._by_length.setdefault(len(brand), set()).add(brand)
+        self._correction = lru_cache(maxsize=len(self._observed) + 512)(self._correct_brand)
         self._stems = {n.stem for _, n in self._products + self._raw}
         self._forms_by_code: dict[str, set[str]] = {}
         for code, name in self._products:
@@ -162,6 +183,20 @@ class MedicineResolver:
         for stem in sorted(self._stems, key=lambda s: (-len(s), s)):
             self._by_first.setdefault(stem[0], []).append(stem)
         self._query_mentions = lru_cache(maxsize=256)(self._parse_query)
+
+    def _correct_brand(self, token: str, amount: Decimal | None = None) -> str:
+        # Never replace one known catalogue brand with a different brand.
+        if token in self._brands or len(token) < 4 or not token.isalpha():
+            return token
+        near = {b for n in range(len(token)-1, len(token)+2)
+                for b in self._by_length.get(n, ())
+                if (b[:1] == token[:1] or b[-1:] == token[-1:]) and _one_edit(token, b)}
+        matches = near & self._brands
+        if not matches and token not in self._observed:
+            matches = near
+        if len(matches) > 1 and amount is not None:
+            matches = {b for b in matches if amount in self._supported.get(b, ())}
+        return next(iter(matches)) if len(matches) == 1 else token
 
     def _split_attached(self, token: str) -> tuple[str, str, str | None] | None:
         match = _BRAND_STRENGTH.fullmatch(token)
@@ -184,7 +219,32 @@ class MedicineResolver:
         return tuple(tokens)
 
     def _parse_query(self, query: str) -> tuple[_Name, ...]:
-        return tuple(self._mentions(self._normalized_tokens(query)))
+        original = self._normalized_tokens(query)
+        tokens = list(original)
+        for i, word in enumerate(tokens):
+            # Avoid interpreting ordinary prose as a misspelled medicine.
+            if word in _WORDS or word in _FORMS or word in _UNITS:
+                continue
+            following = tokens[i+1:i+3]
+            amount = next((Decimal(t) for t in following if _NUMBER.fullmatch(t)), None)
+            if (len(tokens) == 1 or amount is not None or following and following[0] in _FORMS
+                    or i and tokens[i-1] in {"about", "find", "show", "mentioning"}):
+                tokens[i] = self._correction(word, amount)
+        mentions = self._mentions(original)
+        if tuple(tokens) != original:
+            mentions.extend(self._mentions(tuple(tokens)))
+        return tuple(dict.fromkeys(mentions))
+
+    def _raw_stem(self, name: _Name) -> tuple[str, ...]:
+        amount = name.strength[0][0] if name.strength else None
+        return (self._correction(name.stem[0], amount), *name.stem[1:])
+
+    def raw_for_code(self, code: str) -> set[str]:
+        """Include unresolved spellings only when the supplied product fits."""
+        products = [p for c, p in self._products if c == code]
+        return {raw for raw, name in self._raw for p in products
+                if self._raw_stem(name) == p.stem and _compatible(name.strength, p.strength)
+                and (not name.form or not p.form or name.form == p.form)}
 
     def _stem_at(self, tokens: tuple[str, ...], i: int) -> tuple[str, ...] | None:
         if i >= len(tokens):
@@ -215,7 +275,10 @@ class MedicineResolver:
                 if all(t not in _UNITS for t in variant):
                     stem = stem + variant
             form = tokens[tail_end:tail_end + 1]
-            mentions.append(_Name(stem, _strength(tail + form if form and form[0] in _FORMS else tail),
+            # In "Dolo 650 tablets" 650 is a known strength, not a pack count.
+            known = (len(tail) == 1 and _NUMBER.fullmatch(tail[0])
+                     and Decimal(tail[0]) in self._supported.get(stem[0], ()))
+            mentions.append(_Name(stem, _strength(tail if known else tail + form),
                                   _FORM_KIND.get(form[0]) if form else None))
             i = max(end, tail_end)
         return mentions
@@ -230,11 +293,12 @@ class MedicineResolver:
                     # A bare brand includes all its variants. An explicit strength
                     # or variant requires the exact stem.
                     broad = len(mention.stem) == 1 and not mention.strength
-                    same = name.stem == mention.stem
-                    if broad:
-                        same = name.stem[:1] == mention.stem
-                    if not same:
-                        continue
+                    if (name.stem[:1] if broad else name.stem) != mention.stem:
+                        if target is codes:
+                            continue
+                        stem = self._raw_stem(name)
+                        if (stem[:1] if broad else stem) != mention.stem:
+                            continue
                     if mention.strength and not _compatible(mention.strength, name.strength):
                         continue
                     if mention.form:
@@ -257,12 +321,13 @@ class MedicineResolver:
         raw = _parse(self._normalized_tokens(raw_phrase))
         if not raw.stem:
             return False
-        relevant = [m for m in self._query_mentions(query) if m.stem[:1] == raw.stem[:1]]
+        stem = self._raw_stem(raw)
+        relevant = [m for m in self._query_mentions(query) if m.stem[0] in (raw.stem[0], stem[0])]
         if not relevant:
             return False
         def compatible(mention: _Name) -> bool:
             if len(mention.stem) > 1 or mention.strength:
-                if mention.stem != raw.stem:
+                if mention.stem not in (raw.stem, stem):
                     return False
             if mention.form and raw.form and mention.form != raw.form:
                 return False

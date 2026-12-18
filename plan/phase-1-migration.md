@@ -1,5 +1,7 @@
 # Phase 1 — August 2026 data migration
 
+Historical data-build phase. The [current four-phase roadmap](roadmap.md) tracks the application milestones.
+
 This is the implementation plan for [sections 1 and 2 of architecture.md](architecture.md#1-create-the-postgresql-schema). Load products before August sales. Import the prepared WhatsApp package independently. File paths below are relative to the project root. Phase 1 ends at validated data ready for indexing. It requires no model calls or public upload API.
 
 This plan records the private August migration. The ingestion scripts, schema and Marg extraction tools are excluded from the shared checkout. For a published snapshot, follow the [retrieval setup](../docs/operations.md#live-retrieval). Reproducing the import requires the authorized private tools and inputs.
@@ -51,7 +53,7 @@ Keep bill and item details directly on each sales line. Count bills by the disti
 | Discount, Bill Disc, Amount, Tax Amount, Cess Amt | discount, bill_discount, amount, tax_amount, cess_amount | `numeric(19,3)` each |
 | Bill Amount, Net Sale Amt, MRP Amt, Purc.Amt | bill_amount, net_sale_amount, mrp_amount, purchase_amount | `numeric(19,3)` each |
 
-Mapping version 5 validates the original export against the source totals below, then divides all twelve currency columns by ten exactly once. Keep quantities, percentages and identifiers unchanged. August net including returns in Aiven is 1,055,292.079 scaled units. The message transformation uses the same scale for identified monetary amounts. Original sources remain restricted and unmodified.
+Keep source files and financial reconciliation totals private.
 
 Derive month from sale date. Ignore the remaining empty fields, including patient identifiers. Report changed headers or newly populated unmapped columns for review without logging their values. Reject malformed decimals and excess precision before casting. Keep the recorded signs. Never reapply discounts, negate returns again or sum Bill Amount and Net Sale Amt together.
 
@@ -67,7 +69,7 @@ Derive month from sale date. Ignore the remaining empty fields, including patien
 2. Check required fields, dates, precision, line types, signs and consistent bill metadata. Report errors by record number and field without raw values. Run one import at a time.
 3. If August is already loaded, compare resolved codes and mapped fields by record number. Skip an identical import. Stop on differences and require an explicit month replacement. Never append a revised export to an existing month.
 4. Load products and validated sales lines together using Psycopg 3 `COPY FROM STDIN`. The August loader stops on conflicts and has no destructive replacement mode. Verify that the sales schema and import mapping contain no customer token or patient details.
-5. Compare SQL totals to the independent CSV controls overall and by day, bill, item combination, unit and line type. Commit only on agreement. Otherwise roll back. Save the checksum and aggregate results locally. SQL reports can run before chats arrive.
+5. Compare SQL totals to the independently prepared import controls overall and by day, bill, item combination, unit and line type. Commit only on agreement. Otherwise roll back. Save the checksum and aggregate results locally. SQL reports can run before chats arrive.
 
 ### Acceptance totals measured from the August file
 
@@ -78,12 +80,9 @@ Derive month from sale date. Ignore the remaining empty fields, including patien
 | Sale / S/Re lines | 27,904 / 558 |
 | Item codes / observed variants / blank units | 7,920 / 7,927 / 7 |
 | Signed quantity checksum across units, for import testing only | 68,159.500 |
-| Amount / Tax Amount | 10,001,738.42 / 551,182.37 |
-| Sale net / return net | 10,771,165.85 / −218,245.06 |
-| Net Sale Amt including returns | **10,552,920.79** |
 | Lines failing Amount + Tax Amount = Bill Amount = Net Sale Amt | 0 |
 
-These are signed line totals before bill-level rounding. Compare exactly at source precision. A different checksum requires a new profile and reviewed controls. Never silently replace the expected totals with the database output.
+Verify signed line totals locally before bill-level rounding. Compare exactly at source precision. A different checksum requires a new profile and reviewed controls. Never silently replace the expected totals with the database output.
 
 ## 4. August WhatsApp package
 

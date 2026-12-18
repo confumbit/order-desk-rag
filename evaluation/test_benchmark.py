@@ -3,7 +3,7 @@
 import unittest
 
 from evaluation.benchmark import cases, metrics
-from evaluation.run import METHODS, SCORE_KEYS, sku_cases, summarize
+from evaluation.run import METHODS, SCORE_KEYS, sku_cases_from_evidence, summarize
 
 
 class BenchmarkTests(unittest.TestCase):
@@ -58,10 +58,10 @@ class BenchmarkTests(unittest.TestCase):
                              {"wins": 0, "ties": 0, "losses": 1})
 
     def test_sku_codes_and_zero_positive_exclusion(self):
-        tables = {"products": [("A", "DOLO 650MG TAB"), ("B", "DOLO 500MG TAB")],
-                  "medicine_mentions": [("m", "episode1", [], "", "", "A"),
-                                        ("n", "episode2", [], "", "", "B")]}
-        self.assertEqual(sku_cases(tables)[0][2], {"episode1"})
+        evidence = [("episode1", "A", "DOLO 650MG TAB"),
+                    ("episode2", "B", "DOLO 500MG TAB"),
+                    ("episode3", None, "DOLO 650MG TAB")]
+        self.assertEqual(sku_cases_from_evidence(evidence)[0][2], {"episode1"})
         result = summarize([{"relevant_count": 0, "scores": {}}])
         self.assertEqual(result["zero_positive"], 1)
         self.assertIsNone(result["methods"]["dense"]["recall@5"])

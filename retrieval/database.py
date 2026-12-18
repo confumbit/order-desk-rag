@@ -1,4 +1,4 @@
-"""Read-only Aiven connection for the local retrieval snapshot."""
+"""Separate read-only Aiven logins for retrieval and analytics."""
 
 import os
 from pathlib import Path
@@ -14,21 +14,48 @@ import psycopg
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def connect():
-    """Connect with verified TLS and make autocommit statements read-only by default."""
-    env = dict(line.strip().split("=", 1) for line in
-               (ROOT / ".env").read_text(encoding="utf-8-sig").splitlines()
-               if "=" in line and not line.lstrip().startswith("#"))
-    uri = env["DATABASE_URL"].strip().strip("\"'")
-    host = urlsplit(uri).hostname
+def setting(key):
+    uri = os.environ.get(key, "").strip()
+    if not uri and (ROOT / ".env").is_file():
+        env = dict(line.strip().split("=", 1) for line in
+                   (ROOT / ".env").read_text(encoding="utf-8-sig").splitlines()
+                   if "=" in line and not line.lstrip().startswith("#"))
+        uri = env.get(key, "").strip().strip("\"'")
+    return uri
+
+
+def _database_url(key):
+    uri = setting(key)
+    if not uri:
+        raise RuntimeError(f"Missing {key}")
+    return uri
+
+
+def connect(purpose="retrieval"):
+    """Use the dedicated login for this tool. Never fall back to the import account."""
+    if purpose not in ("retrieval", "analytics"):
+        raise ValueError("Unknown database purpose")
+    role = f"rag_{purpose}"
+    uri = _database_url(f"{role.upper()}_DATABASE_URL")
+    try:
+        parsed = urlsplit(uri)
+        host = parsed.hostname
+    except ValueError:
+        raise ValueError("Invalid database configuration") from None
     if not host or not host.endswith(".aivencloud.com"):
         raise ValueError("Expected Aiven host")
+    if parsed.username != role:
+        raise ValueError("Unexpected database login")
     try:
         db = psycopg.connect(uri, sslmode="verify-full", host=host,
-                             sslrootcert=str(ROOT / "ca.pem"),
+                             sslrootcert=os.environ.get("PGSSLROOTCERT") or str(ROOT / "ca.pem"),
                              connect_timeout=12, autocommit=True)
         try:
-            db.execute("SET default_transaction_read_only TO true")
+            login, user, mode = db.execute(
+                "SELECT session_user, current_user, current_setting('transaction_read_only')"
+            ).fetchone()
+            if login != role or user != role or mode != "on":
+                raise RuntimeError("Expected a restricted read-only session")
         except Exception:
             db.close()
             raise

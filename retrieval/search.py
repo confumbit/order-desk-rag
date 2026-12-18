@@ -1,4 +1,5 @@
 """Read-only August example retrieval. Scope must be supplied by the caller."""
+from collections import defaultdict
 from datetime import date, datetime
 import json
 import math
@@ -8,17 +9,9 @@ from .lexical import LexicalIndex, rrf
 from .snapshot import chunk_id, load_snapshot
 
 
-def _episodes(chunks, mapping, depth):
-    result = []
-    seen = set()
-    for chunk in chunks:
-        episode = mapping[chunk].episode
-        if episode not in seen:
-            seen.add(episode)
-            result.append(episode)
-            if len(result) == depth:
-                break
-    return result
+def _episodes(chunks, mapping):
+    """Keep the first ranked chunk for each conversation."""
+    return list(dict.fromkeys(mapping[chunk].episode for chunk in chunks))
 
 
 def _prioritize(base, fallback, matched, depth):
@@ -26,6 +19,15 @@ def _prioritize(base, fallback, matched, depth):
     ordered = list(dict.fromkeys([*base, *fallback]))
     return ([e for e in ordered if e in matched] +
             [e for e in ordered if e not in matched])[:depth]
+
+
+def fuse_queries(rankings):
+    """Equal-weight episode RRF with the same tie break as the August benchmark."""
+    scores = defaultdict(float)
+    for ranking in rankings:
+        for position, episode in enumerate(ranking[:50], 1):
+            scores[episode] += 1 / (60 + position)
+    return sorted(scores, key=lambda episode: (-scores[episode], episode))[:50]
 
 
 class SearchIndex:
@@ -68,7 +70,7 @@ class SearchIndex:
                 if (start is None or self.days[episode][1] >= start)
                 and (end is None or self.days[episode][0] <= end)}
 
-    def medicine_matches(self, db, query, *, allowed, start=None, end=None, item_code=None):
+    def medicine_matches(self, db, query, *, allowed, start=None, end=None, item_code=None, medicine_phrases=()):
         """Return all matching evidence rows in scope. An explicit code bypasses text resolution."""
         if allowed is None:
             raise ValueError('authorized episode scope is required')
@@ -78,12 +80,14 @@ class SearchIndex:
         if item_code is not None:
             if not isinstance(item_code, str) or not item_code.strip():
                 raise ValueError('invalid item code')
-            codes, names = {item_code}, set()
+            codes = {item_code}
+            names = self.medicine.raw_for_code(item_code) if self.medicine else set()
         elif self.medicine is not None:
-            resolved = self.medicine.resolve(query)
-            if not resolved['recognized']:
-                return []
-            codes, names = resolved['codes'], resolved['raw_names']
+            codes, names = set(), set()
+            for phrase in dict.fromkeys((query, *medicine_phrases)):
+                resolved = self.medicine.resolve(phrase)
+                codes.update(resolved['codes'])
+                names.update(resolved['raw_names'])
         else:
             return []
         if not codes and not names:
@@ -96,19 +100,14 @@ class SearchIndex:
             ORDER BY m.conversation_id,m.mention_id""",
             (sorted(scope), sorted(codes), sorted({name.casefold() for name in names}))).fetchall()
         keys = ('mention_id','conversation_id','evidence_message_ids','raw_mention','item_code','canonical_name')
-        return [dict(zip(keys, row)) for row in rows
-                if item_code is not None or not self.medicine.conflicts(query, row[3])]
+        if item_code is not None:
+            return [dict(zip(keys, row)) for row in rows if row[4] in (None, item_code)]
+        return [dict(zip(keys, row)) for row in rows if not self.medicine.conflicts(query, row[3])]
 
-    def rank(self, db, query, vector, *, allowed=None, start=None, end=None, depth=50):
-        """Inclusive store-local date bounds; allowed is the authorized episode set."""
-        if not isinstance(depth, int) or depth < 1:
-            raise ValueError('depth must be positive')
+    def _rank_passages(self, db, query, vector, scope, depth):
         values = [float(x) for x in vector]
         if len(values) != 768 or not all(math.isfinite(x) for x in values) or not any(values):
             raise ValueError('invalid query vector')
-        scope = self._scope(allowed, start, end)
-        if not scope:
-            return dict(dense=[], lexical=[], hybrid=[], dense_sql=[], hybrid_sql=[])
         # Materialization prevents an approximate index from changing recall.
         rows = db.execute("""WITH candidates AS MATERIALIZED (
             SELECT chunk_id,embedding FROM public.conversation_chunks
@@ -122,17 +121,40 @@ class SearchIndex:
             raise ValueError('search build changed')
         lexical = self.lexical.rank(query, eligible)
         hybrid = rrf(dense[:depth], lexical[:depth])
-        result = {name: _episodes(hits, self.parts, depth) for name, hits in
-                  [('dense', dense), ('lexical', lexical), ('hybrid', hybrid)]}
-        matches = self.medicine_matches(db, query, allowed=scope)
+        return _episodes(dense, self.parts), _episodes(lexical, self.parts), _episodes(hybrid, self.parts)
+
+    def candidates(self, db, query_vectors, *, allowed, start, end, medicine_phrases=()):
+        """Search variants independently. Only buyer text and verified terms drive SQL lookup."""
+        scope = self._scope(allowed, start, end)
+        if not scope:
+            return []
+        query, vector = query_vectors[0]
+        dense, _, hybrid = self._rank_passages(db, query, vector, scope, 50)
+        rankings = [hybrid]
+        for phrase, vector in query_vectors[1:]:
+            rankings.append(self._rank_passages(db, phrase, vector, scope, 50)[2])
+        fused = fuse_queries(rankings)
+        matches = self.medicine_matches(db, query, allowed=scope, medicine_phrases=medicine_phrases)
+        matched = {r['conversation_id'] for r in matches}
+        return _prioritize(fused, dense, matched, 50) if matched else fused
+
+    def rank(self, db, query, vector, *, allowed=None, start=None, end=None, depth=50, medicine_phrases=()):
+        """Inclusive store-local date bounds; allowed is the authorized episode set."""
+        if not isinstance(depth, int) or depth < 1:
+            raise ValueError('depth must be positive')
+        scope = self._scope(allowed, start, end)
+        if not scope:
+            return dict(dense=[], lexical=[], hybrid=[], dense_sql=[], hybrid_sql=[])
+        dense_episodes, lexical, hybrid_episodes = self._rank_passages(db, query, vector, scope, depth)
+        result = dict(dense=dense_episodes[:depth], lexical=lexical[:depth],
+                      hybrid=hybrid_episodes[:depth])
+        matches = self.medicine_matches(db, query, allowed=scope, medicine_phrases=medicine_phrases)
         matched = {r['conversation_id'] for r in matches}
         if not matched:
             result['dense_sql'] = result['dense'].copy()
             result['hybrid_sql'] = result['hybrid'].copy()
             return result
         # The full dense order supplies episodes outside the truncated RRF window.
-        dense_episodes = _episodes(dense, self.parts, len(scope))
-        hybrid_episodes = _episodes(hybrid, self.parts, len(scope))
         result['dense_sql'] = _prioritize(dense_episodes, [], matched, depth)
         result['hybrid_sql'] = _prioritize(hybrid_episodes, dense_episodes, matched, depth)
         return result
@@ -146,11 +168,20 @@ class SearchIndex:
         seen = set()
         refs = []
         for p in parts:
-            for mid in p.ids:
+            for i, mid in enumerate(p.ids):
                 if mid not in seen:
-                    direction, sent_at, sequence = self.messages[conversation_id, mid]
+                    direction, sent_at, sequence, *reply = self.messages[conversation_id, mid]
+                    # Snapshot bodies retain exact boundaries even for multiline messages.
+                    if hasattr(p, "bodies"):
+                        text = p.bodies[i]
+                    elif len(p.ids) == 1:
+                        text = p.text.removeprefix("store: " if direction else "customer: ")
+                    else:
+                        raise ValueError("Missing reviewed message boundaries")
                     refs.append(dict(message_id=mid, is_from_me=direction,
-                                     sent_at=sent_at, source_sequence=sequence))
+                                     sent_at=sent_at, source_sequence=sequence, text=text))
+                    if reply and reply[0]:
+                        refs[-1]["reply_to_message_id"] = reply[0]
                     seen.add(mid)
         return dict(conversation_id=conversation_id, version=self.version,
                     messages=refs, passages=[p.text for p in parts])

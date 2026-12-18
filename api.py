@@ -1,0 +1,222 @@
+"""One synchronous question, one trusted scope, at most two sequential tool calls."""
+from dataclasses import replace
+from datetime import date
+import json
+import re
+from time import monotonic
+
+from fastapi import FastAPI
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict, Field
+
+from retrieval.database import connect, setting
+from retrieval.search import SearchIndex
+from tools import ToolContext, dispatch
+from tools.gemini import Gemini
+from tools.quota import QuotaExceeded
+
+app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+
+
+class Question(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    question: str = Field(min_length=1, max_length=1000)
+    start: date | None = None
+    end: date | None = None
+
+
+def personal_details(text):
+    return re.search(r"@|(?:\d[ .()-]*){10,}|https?://", text, re.I)
+
+
+def _public_scope(scope):
+    """Search permissions and pool sizes don't establish topical relevance."""
+    return {k: v for k, v in scope.items() if k not in ("allowed_episodes", "eligible_episodes")}
+
+
+def _evidence(result, references, aliases):
+    """Send evidence and coverage, keeping display notes and processing details local."""
+    def cite(cid, mid, text):
+        references.append(dict(conversation_id=cid, message_id=mid, quote=text))
+        return f"[{len(references)}]"
+
+    if "examples" in result:
+        examples = []
+        for e in result["examples"]:
+            cid = e["conversation_id"]
+            alias = f"chat{len(aliases) + 1}"
+            aliases[alias] = cid
+            messages = [dict(ref=cite(cid, m["message_id"], m["text"]), text=m["text"],
+                             speaker="pharmacy" if m["is_from_me"] else "customer", time=m["sent_at"])
+                        for m in e["messages"]]
+            medicines = [dict(phrase=m["raw_phrase"], sku=m["item_code"]) for m in e["mentions"]]
+            examples.append(dict(conversation_id=alias, messages=messages,
+                                 medicines=medicines, truncated=e["truncated"]))
+        scope = {key: result["scope"][key] for key in
+                 ("start", "end", "retrieved_episodes", "evidence_truncated") if key in result["scope"]}
+        return dict(scope=scope, examples=examples)
+    payload = {k: result[k] for k in ("columns", "rows", "truncated") if k in result}
+    if "scope" in result:
+        payload["scope"] = _public_scope(result["scope"])
+    return payload
+
+
+def answer(request, context, model, *, recent=(), prior_examples=(), observe=None):
+    if context.index and hasattr(model, "medicine"):
+        model.medicine = context.index.medicine
+    question = request.question
+    initial = request.model_dump(mode="json", exclude_none=True)
+    if recent:
+        initial["recent_turns"] = recent
+    history = [{"role": "user", "parts": [{"text": json.dumps(initial)}]}]
+    calls, seen, references, aliases = [], set(), [], {}
+    scope, warnings = {}, []
+    sql_used = False
+    sql_terms = set()
+
+    def response(text, citations=(), *, outcome="incomplete"):
+        result = dict(answer=text, citations=list(citations), scope=_public_scope(scope),
+                      limitations=warnings, tools=calls)
+        if observe is not None:
+            result["outcome"] = outcome
+            if recent and isinstance(model, GeminiEngine) and outcome in ("answered", "clarify"):
+                result["history_question"] = model.effective_question(question)
+        return result
+
+    for round_number in range(3):
+        turn = model.turn(history, final=round_number == 2)
+        parts = turn["parts"]
+        actions = [p["functionCall"] for p in parts if "functionCall" in p]
+        if not actions:
+            text = "".join(p.get("text", "") for p in parts if not p.get("thought")).strip()
+            if not calls:
+                if text.startswith(("CLARIFY:", "UNSUPPORTED:")):
+                    label, reply_text = text.split(":", 1)
+                    return response(reply_text.strip(), outcome=label.lower())
+                return response("Please specify a sales metric or a question about the conversations.")
+            if text == "NO_EVIDENCE":
+                return response("No supporting evidence was found in the reviewed scope.")
+            text = re.sub(r"\[(\d+(?:\s*,\s*\d+)+)\]",
+                          lambda m: " ".join(f"[{i}]" for i in re.findall(r"\d+", m[1])), text)
+            refs = list(dict.fromkeys(int(i) for i in re.findall(r"\[(\d+)\]", text)))
+            if (not text or any(i < 1 or i > len(references) for i in refs)
+                    or (references and not refs) or ("[SQL]" in text) != sql_used):
+                warnings.append("Invalid citation." if any(i < 1 or i > len(references) for i in refs)
+                                else "Missing message citation." if references and not refs
+                                else "SQL citation mismatch." if ("[SQL]" in text) != sql_used
+                                else "Empty answer.")
+                return response("I couldn't verify the answer against the available evidence.")
+            return response(text, [dict(ref=i, **references[i - 1]) for i in refs], outcome="answered")
+
+        if len(actions) != 1 or round_number == 2:
+            return response("I couldn't finish within the two-call limit.")
+        if round_number == 0 and isinstance(model, GeminiEngine) and (dates := (model.plan or {}).get("dates")):
+            context = replace(context, start=dates[0], end=dates[1])
+        action = actions[0]
+        name, args = action["name"], dict(action.get("args", {}))
+        expansions = ()
+        if name == "retrieve_conversations":
+            expansions = args.pop("expansions", ())
+            args["query"] = model.effective_question(question) if isinstance(model, GeminiEngine) else question
+            reference = model.prior_example() if isinstance(model, GeminiEngine) else None
+            if reference is not None:
+                turn_index, display_index = reference
+                cid = (prior_examples[turn_index][display_index]
+                       if 0 <= turn_index < len(prior_examples)
+                       and 0 <= display_index < len(prior_examples[turn_index]) else None)
+                if cid is None:
+                    return response("That prior example is unavailable. Please start a new search.")
+                if isinstance(cid, tuple):
+                    cid, prior_start, prior_end = cid
+                    if not prior_start <= context.start <= context.end <= prior_end:
+                        return response("That example isn't available for these dates. Please start a new search.")
+                context.examples.add(cid)
+                args["conversation_ids"] = [cid]
+            elif isinstance(args.get("conversation_ids"), list):
+                args["conversation_ids"] = [aliases.get(a, "") if isinstance(a, str) else ""
+                                            for a in args["conversation_ids"]]
+        key = (name, json.dumps(args, sort_keys=True))
+        if key in seen:
+            return response("I stopped a repeated request. Please narrow the question.")
+        seen.add(key)
+        calls.append(name)
+        started = monotonic()
+        result = dispatch(context, name, args, sql_terms=sql_terms, expansions=expansions)
+        if observe is not None:
+            observe(name, result, monotonic() - started, bool(args.get("conversation_ids")))
+        if "error" in result:
+            return response("The requested lookup could not be verified. Try a narrower question.")
+        scope = result.get("scope", scope)
+        if name == "execute_sql":
+            for i, column in enumerate(result.get("columns", ())):
+                if column in ("canonical_name", "product_name", "item_name", "normalized_name"):
+                    sql_terms.update(row[i] for row in result["rows"] if isinstance(row[i], str))
+        if result.get("truncated"):
+            warnings.append("The SQL result was truncated.")
+        if not sql_used and not references and (result.get("examples") == [] or result.get("rows") == []):
+            return response("No supporting evidence was found in the reviewed scope.")
+        sql_used |= name == "execute_sql" and bool(result.get("rows"))
+        reply = dict(name=name, response=_evidence(result, references, aliases))
+        if action.get("id"):
+            reply["id"] = action["id"]
+        # Preserve every model part, including Gemini thought signatures.
+        history.extend([turn, {"role": "user", "parts": [{"functionResponse": reply}]}])
+
+
+@app.exception_handler(RequestValidationError)
+async def invalid_request(request, exc):
+    return JSONResponse({"error": "invalid_question_or_dates"}, status_code=422)
+
+
+@app.post("/ask")
+def ask(request: Question):
+    return run_question(request)
+
+
+# Keep type checks independent of the constructor patched by offline endpoint tests.
+GeminiEngine = Gemini
+
+
+def run_question(request, *, prepare=None, observe=None, present=None, quotas=None):
+    if request.start and request.end and request.start > request.end:
+        return JSONResponse({"error": "invalid_dates"}, status_code=422)
+    if personal_details(request.question):
+        return JSONResponse({"error": "remove_personal_details"}, status_code=422)
+    try:
+        approved = setting("GEMINI_REVIEWED_BUILD")
+        if not approved:
+            return JSONResponse({"error": "reviewed_data_access_disabled"}, status_code=503)
+        model = Gemini()
+        if quotas is not None:
+            model.quotas = quotas
+        with connect() as db, connect("analytics") as analytics:
+            index = SearchIndex.load(db)
+            if index.version != approved:
+                return JSONResponse({"error": "unapproved_build"}, status_code=503)
+            first = min(lo for lo, _ in index.days.values())
+            last = max(hi for _, hi in index.days.values())
+            if first < date(2026, 8, 1) or last > date(2026, 8, 31):
+                return JSONResponse({"error": "unapproved_build"}, status_code=503)
+            start, end = request.start or first, request.end or last
+            if not first <= start <= end <= last:
+                return JSONResponse({"error": "outside_available_dates"}, status_code=422)
+            context = ToolContext(db=db, analytics_db=analytics, index=index, allowed=set(index.days),
+                                  start=start, end=end, search_vectors=model.search_vectors,
+                                  rerank=model.rerank)
+            recent, prior = prepare(context) if prepare else ((), ())
+            result = answer(Question(question=request.question, start=start, end=end), context, model,
+                            recent=recent, prior_examples=prior, observe=observe)
+            return present(result, context) if present else result
+    except QuotaExceeded as exc:
+        headers = {"Retry-After": str(exc.retry_after)} if exc.retry_after else {}
+        return JSONResponse({"error": exc.reason}, status_code=503 if exc.reason == "assistant_timeout" else 429,
+                            headers=headers)
+    except InvalidHistory:
+        return JSONResponse({"error": "invalid_history_reference"}, status_code=422)
+    except Exception:
+        return JSONResponse({"error": "assistant_unavailable"}, status_code=503)
+
+
+class InvalidHistory(ValueError):
+    """Invalid or inaccessible prior-turn evidence."""
