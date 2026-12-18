@@ -182,8 +182,12 @@ function App() {
         <div className="section-line">
           <div>
             <h1 id="compose-title">Pharmacy Intelligence Assistant</h1>
-            <p className="workspace-scope">Explore pharmacy sales and multilingual customer conversations with hybrid RAG.</p>
-            <p className="workspace-detail">Keyword and vector search find relevant conversations. Read-only SQL verifies recorded figures.</p>
+            <p className="workspace-scope">
+              Explore pharmacy sales and multilingual customer conversations with <strong>hybrid RAG</strong>.
+            </p>
+            <p className="workspace-detail">
+              <strong>Keyword and vector search</strong> find relevant conversations. <strong>Read-only SQL</strong> verifies recorded figures.
+            </p>
             <div className="workspace-links">
               <a href="#worked-example" onClick={() => {
                 const example = document.getElementById('worked-example')?.closest('details');
