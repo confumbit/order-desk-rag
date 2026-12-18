@@ -112,6 +112,44 @@ test('memory eviction, explicit reset, repeated citations, and an independent ex
   await expect(page.locator('.live-turn')).toHaveCount(0);
 });
 
+test('long answer and open citation keep the composer accessible', async ({page}, info) => {
+  await ready(page);
+  const line = 'The reviewed messages describe an availability check and a later response.';
+  await page.route('**/ask', route => route.fulfill({json: answer({
+    answer: 'One customer asked about availability. [1]\n\n' + Array(24).fill(line).join('\n\n'),
+    citations: [{ref: 1, quote: 'Reviewed example.', example: 1, message_index: 9}],
+    conversations: [Array.from({length: 24}, (_, index) => ({
+      text: index === 9 ? 'Reviewed example.' : line,
+      speaker: index % 2 ? 'Pharmacy' : 'Customer',
+    }))],
+  })}));
+  await page.goto('/');
+  const composer = page.getByRole('textbox', {name: 'Your question'});
+  await expect(composer).toBeInViewport();
+  await expect(page.getByText('Live questions available')).toBeVisible();
+  await composer.fill('What did customers ask about availability?');
+  await composer.press('Enter');
+  const chat = page.locator('.chat-transcript');
+  const source = page.locator('.evidence-scroll');
+  const citation = page.getByRole('button', {name: 'View message 1'});
+  await expect(citation).toBeInViewport();
+  await citation.click();
+  await expect(source.locator('[aria-current="true"]')).toBeInViewport();
+  expect(await source.evaluate(node => node.scrollTop)).toBeGreaterThan(0);
+  await expect(page.getByText('Cited message [1]')).toBeVisible();
+  if (info.project.name === 'desktop') {
+    const evidenceOffset = await source.evaluate(node => node.scrollTop);
+    await chat.evaluate(node => { node.scrollTop = node.scrollHeight; });
+    await expect(composer).toBeInViewport();
+    expect(await source.evaluate(node => node.scrollTop)).toBe(evidenceOffset);
+    await chat.evaluate(node => { node.scrollTop = 0; });
+  }
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await page.screenshot({path: info.outputPath('long-answer-citation.png'), fullPage: true});
+  await page.getByRole('button', {name: 'Close evidence'}).click();
+  await expect(citation).toBeFocused();
+});
+
 test('carry resolved choices through eviction while displaying the buyer’s words', async ({page}) => {
   await ready(page);
   const script = [

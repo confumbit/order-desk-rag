@@ -70,7 +70,7 @@ export function EvidencePane({ selection, close }: {selection: SelectedEvidence 
   }, [selection]);
   return <aside className="evidence-pane" aria-label="Source evidence" tabIndex={-1} ref={pane}>
     <div className="evidence-header">
-      <h3>{selection?.reference === 'SQL' ? 'SQL evidence' : 'Source conversation'}</h3>
+      <h2>{selection ? selection.reference === 'SQL' ? 'SQL evidence' : 'Source conversation' : 'Evidence'}</h2>
       {selection && <button type="button" className="button secondary" onClick={close}>Close evidence</button>}
     </div>
     <div className="evidence-scroll" ref={scroll} tabIndex={0} aria-label="Source messages">

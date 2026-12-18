@@ -49,7 +49,7 @@ export function Architecture({ route, change }: { route: Path; change: (path: Pa
     </button>;
   }
   return <section id="architecture">
-    <p className="eyebrow">Architecture</p><h2>How an answer is built</h2>
+    <h2>Architecture</h2>
     <label className="path-picker">Highlight a workflow
       <select value={route} onChange={event => change(event.target.value as Path)}>
         {Object.entries(labels).map(([key, title]) => <option key={key} value={key}>{title}</option>)}

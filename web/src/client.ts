@@ -10,7 +10,7 @@ export type Answer = {
   sql?: SqlEvidence; example_token?: string | null; outcome?: 'answered' | 'clarify' | 'unsupported' | 'incomplete';
 };
 export type Exchange = { question: string; result: Answer };
-export type Availability = 'ready' | 'invite_required' | 'disabled' | 'offline';
+export type Availability = 'ready' | 'invite_required' | 'disabled' | 'offline' | 'region_unavailable';
 
 export class DemoError extends Error {
   constructor(public reason: string, public retryAfter?: number) { super(reason); }

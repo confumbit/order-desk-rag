@@ -28,8 +28,12 @@ function message(error: DemoError) {
       return 'A question is already running. Wait for it to finish before retrying.';
     case 'access_denied':
       return 'Live access requires a valid invitation.';
+    case 'session_refreshed':
+      return 'Your session was refreshed. Send your question again.';
     case 'live_disabled':
       return 'Live questions are currently paused.';
+    case 'region_unavailable':
+      return 'Live questions are unavailable in your region.';
     case 'remove_personal_details':
       return 'Remove contact or personal details before asking again.';
     case 'outside_available_dates':
@@ -63,7 +67,8 @@ function App() {
   const thread = threads.find(t => t.id === current) ?? start;
 
   useEffect(() => {
-    if (transcript.current) transcript.current.scrollTop = transcript.current.scrollHeight;
+    const latest = transcript.current?.querySelector<HTMLElement>('.live-turn:last-child');
+    if (latest && transcript.current) transcript.current.scrollTop = latest.offsetTop;
   }, [thread.turns, thread.incomplete]);
 
   useEffect(() => {
@@ -101,8 +106,16 @@ function App() {
     } catch (error) {
       if (activeRequest.current !== controller) return;
       const safe = error instanceof DemoError ? error : new DemoError('assistant_unavailable');
-      if (safe.reason === 'access_denied') setState('invite_required');
+      if (safe.reason === 'access_denied') {
+        const refreshed = await availability().catch(() => 'offline' as const);
+        if (activeRequest.current !== controller) return;
+        setState(refreshed);
+        setFailure(new DemoError(refreshed === 'ready' ? 'session_refreshed' :
+          refreshed === 'region_unavailable' ? 'region_unavailable' : 'access_denied'));
+        return;
+      }
       if (safe.reason === 'live_disabled') setState('disabled');
+      if (safe.reason === 'region_unavailable') setState('region_unavailable');
       if (safe.retryAfter && ['minute_limit', 'provider_limit'].includes(safe.reason)) {
         const now = Date.now();
         setElapsed(now); setRetryAt(now + safe.retryAfter * 1000);
@@ -146,39 +159,30 @@ function App() {
   const status = {
     checking: 'Checking live access', ready: 'Live questions available', invite_required: 'Live access by invitation',
     disabled: 'Live questions paused', offline: 'Live API offline',
+    region_unavailable: 'Live questions unavailable in your region',
   }[state];
 
   return <>
     <a className="skip-link" href="#main">Skip to content</a>
     <header>
       <div className="shell header-inner">
-        <a href="#main" className="brand"><span className="brand-icon" aria-hidden="true">+</span> Pharmacy Intelligence</a>
+        <a href="#main" className="brand">Pharmacy order desk</a>
         <nav aria-label="Main navigation">
-          <a href="#composer">Ask live</a><a href="#architecture">How it works</a><a href="#evaluation">Evaluation</a>
-          {repository && <a href={repository}>Repository ↗</a>}
+          <a href="#examples">Walkthroughs</a><a href="#architecture">Architecture</a><a href="#evaluation">Evaluation</a>
+          {repository && <a href={repository}>Source</a>}
           <button className="button secondary" onClick={newChat}>New Chat</button>
         </nav>
       </div>
     </header>
     <main id="main" className="shell">
-      <div className="intro">
-        <p className="eyebrow"><span/> Pharmacy order desk <span className="sep">/</span> August 2026</p>
-        <h1>Pharmacy Intelligence<br className="desktop-break"/> Assistant</h1>
-        <p className="lead">Explore pharmacy sales and multilingual customer conversations with hybrid RAG.</p>
-        <p className="intro-detail">Keyword and vector search find relevant conversations. Read-only SQL verifies recorded figures.</p>
-        <dl className="snapshot">
-          <div><dt>Conversations</dt><dd>743</dd></div>
-          <div><dt>Messages</dt><dd>4,688</dd></div>
-          <div><dt>Sales and return lines</dt><dd>28,462</dd></div>
-        </dl>
-      </div>
-
       <section className="composer-card" id="composer" aria-labelledby="compose-title">
         <div className="section-line">
-          <h2 id="compose-title">Ask the assistant</h2>
-          <span className={'status ' + (state === 'ready' ? 'available' : '')} role="status"><i />{status}</span>
+          <div>
+            <h1 id="compose-title">Ask the order desk</h1>
+            <p className="workspace-scope">August 2026 · Sales and reviewed conversations</p>
+          </div>
+          <span className="status" role="status">{status}</span>
         </div>
-        <p className="disclaimer" id="disclaimer">This demo covers a limited August snapshot of pharmacy sales and redacted chats. Answers may be incomplete. Free API limits can pause live questions. Please avoid personal or medical details.</p>
         <div className="assistant-panes">
         <div className="chat-pane">
         {threads.length > 1 && <label className="thread-picker">Conversation
@@ -186,13 +190,6 @@ function App() {
             {threads.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
           </select>
         </label>}
-        <div className="chat-transcript" aria-label="Live conversation" tabIndex={0} ref={transcript}>
-          {[...thread.turns, ...(thread.incomplete ? [thread.incomplete] : [])].map((turn, i) => <article className="live-turn" key={turn.question + i}>
-            <h3>{turn.question}</h3><Evidence result={turn.result}
-              onReference={(reference, origin) => setEvidence({result: turn.result, reference, origin})}/>
-            {turn.result.outcome === 'incomplete' && <p className="availability-link">Try a narrower question or <a href="#examples">explore saved examples</a>.</p>}
-          </article>)}
-        </div>
         <p className="sr-only" role="status">{pending === null && !failure &&
           (thread.incomplete ? 'The answer could not be verified.' : thread.turns.length > 0 ? 'Response ready.' : '')}</p>
         <form className="ask-form" onSubmit={event => { event.preventDefault(); void send(thread); }}>
@@ -209,10 +206,11 @@ function App() {
           <div className="composer-actions">
             <span className="key-hint">Enter to send · Shift+Enter for a new line</span>
             <button className="button primary" disabled={state !== 'ready' || pending !== null || !thread.draft.trim() || !!retryAt}>
-              Ask live <span aria-hidden="true">↗</span>
+              Ask live
             </button>
           </div>
         </form>
+        <p className="disclaimer" id="disclaimer">For adults in eligible regions. Please avoid personal or medical details.</p>
         {pending !== null && <p className="pending" role="status">Waiting for an answer… <span aria-hidden="true">{Math.floor((elapsed - pending) / 1000)} s</span></p>}
         {state === 'invite_required' && <form className="invite" onSubmit={grant}>
           <label htmlFor="invite">Invitation code</label>
@@ -220,7 +218,15 @@ function App() {
           <button className="button secondary" disabled={!invite || unlocking}>Unlock live access</button>
         </form>}
         {failure && <p className="failure" role="alert">{message(failure)} {retryAt > elapsed && <span>{Math.ceil((retryAt - elapsed) / 1000)} s remaining.</span>} <a href="#examples">Explore saved examples</a></p>}
-        {state !== 'ready' && !failure && <p className="availability-link"><a href="#examples">Explore saved examples ↓</a></p>}
+        <div className="chat-transcript" aria-label="Live conversation" tabIndex={0} ref={transcript}>
+          {!thread.turns.length && !thread.incomplete && pending === null && !failure &&
+            <p className="empty-chat">Answers appear here. <a href="#examples">Browse the saved walkthroughs</a>.</p>}
+          {[...thread.turns, ...(thread.incomplete ? [thread.incomplete] : [])].map((turn, i) => <article className="live-turn" key={turn.question + i}>
+            <h3>{turn.question}</h3><Evidence result={turn.result}
+              onReference={(reference, origin) => setEvidence({result: turn.result, reference, origin})}/>
+            {turn.result.outcome === 'incomplete' && <p className="availability-link">Try a narrower question or <a href="#examples">explore saved examples</a>.</p>}
+          </article>)}
+        </div>
         </div>
         <EvidencePane selection={evidence} close={() => {
           evidence?.origin.focus();
@@ -230,18 +236,17 @@ function App() {
       </section>
 
       <section id="examples">
-        <p className="eyebrow">Walkthroughs</p>
-        <h2>Explore example conversations</h2>
-        <p className="section-guide">Click a question to expand the saved conversation and inspect its evidence. No API usage required.</p>
+        <h2>Walkthroughs</h2>
+        <p className="section-guide">Open a saved question to inspect its answer and citations.</p>
         <div className="examples">
           {examples.map((example, index) => <details key={example.question}>
-            <summary><span className="example-question">{example.question}</span><span className="capability">{example.label}</span><span className="chevron" aria-hidden="true">⌄</span></summary>
+            <summary><span className="example-question">{example.question}</span><span className="chevron" aria-hidden="true">⌄</span></summary>
             <div className="example-body">
-              <p className="saved-label">Saved example{!published && ' · Synthetic illustration'}</p>
+              <p className="saved-label">Saved example{published ? ' · Edited for publication' : ' · Synthetic illustration'}</p>
               <Evidence result={example.result} saved={!published}/>
               <div className="example-actions">
-                <button className="button secondary" type="button" disabled={state !== 'ready' || pending !== null || !!retryAt} onClick={() => runExample(example.question, index)}>Run live ↗</button>
-                <a href="#architecture" onClick={() => setPath(example.route)}>Show workflow ↓</a>
+                <button className="button secondary" type="button" disabled={state !== 'ready' || pending !== null || !!retryAt} onClick={() => runExample(example.question, index)}>Run live</button>
+                <a href="#architecture" onClick={() => setPath(example.route)}>Show workflow</a>
               </div>
             </div>
           </details>)}
@@ -250,7 +255,7 @@ function App() {
 
       <Architecture route={path} change={setPath}/>
       <section id="evaluation">
-        <p className="eyebrow">Evaluation</p><h2>Measured on the August snapshot</h2>
+        <h2>Evaluation</h2>
         <p className="section-guide">Historical single-turn results from the local application and retrieval benchmark.</p>
         <div className="benchmarks">
           <article>
@@ -270,12 +275,11 @@ function App() {
         </div>
       </section>
       <section id="coverage" className="coverage">
-        <p className="eyebrow">Data coverage</p><h2>What the evidence can tell you</h2>
+        <h2>Data coverage</h2>
         <p>The reviewed August 2026 snapshot contains item-wise POS sales and redacted English, Hinglish and Tenglish chats. Search surfaces examples. Counts and rankings require a verified SQL result.</p>
         <p>Reported shortages describe what staff said at the time. Sales records do not verify a WhatsApp purchase. Inventory, demand forecasts and independent human validation are outside this snapshot. Free API limits may pause live access.</p>
       </section>
     </main>
-    <footer className="shell"><span>Pharmacy Intelligence Assistant</span><a href="#main">Back to top ↑</a></footer>
   </>;
 }
 
