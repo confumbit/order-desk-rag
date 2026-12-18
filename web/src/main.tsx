@@ -181,16 +181,14 @@ function App() {
       <section className="composer-card" id="composer" aria-labelledby="compose-title">
         <div className="section-line">
           <div>
-            <h1 id="compose-title">Pharmacy RAG assistant with hybrid retrieval</h1>
-            <p className="workspace-scope">Compare August 2026 pharmacy sales with what customers asked for on WhatsApp.</p>
-            <p className="stack">BM25 + pgvector search, Reciprocal Rank Fusion (RRF), Gemini reranking, and read-only SQL</p>
+            <h1 id="compose-title">Pharmacy Intelligence Assistant</h1>
+            <p className="workspace-scope">Explore pharmacy sales and multilingual customer conversations with hybrid RAG.</p>
+            <p className="workspace-detail">Keyword and vector search find relevant conversations. Read-only SQL verifies recorded figures.</p>
             <div className="workspace-links">
               <a href="#worked-example" onClick={() => {
                 const example = document.getElementById('worked-example')?.closest('details');
                 if (example) example.open = true;
               }}>Open a worked example</a>
-              <span>Reranking raised Recall@5 from <strong>48.7% to 68.9%</strong> on 15 benchmark questions.{' '}
-                <a href={methodology}>Methodology and limitations</a></span>
             </div>
           </div>
           <span className="status" role="status">{status}</span>
@@ -267,7 +265,7 @@ function App() {
         </div>
       </section>
 
-      <Architecture route={path} change={setPath} repository={repository}/>
+      <Architecture route={path} change={setPath}/>
       <section id="evaluation">
         <h2>Evaluation</h2>
         <p className="section-guide">Historical single-turn results from the local application and retrieval benchmark.</p>

@@ -40,15 +40,11 @@ main { padding-block: 1rem 2rem; }
 section, main, #worked-example { scroll-margin-top: 7rem; }
 main > section + section { margin-top: 2.4rem; }
 .section-line { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: .2rem 1rem; margin-bottom: .75rem; }
-.stack, .status, .section-guide, .disclaimer, .empty-chat { color: var(--muted); }
-.stack, .status { font-size: .88rem; }
-.workspace-scope { margin: .3rem 0 .15rem; }
-.workspace-links { display: flex; align-items: baseline; flex-wrap: wrap; gap: .35rem 1.1rem; margin-top: .6rem; font-size: .88rem; }
-.workspace-links > a { font-weight: 650; font-size: .95rem; }
-.workspace-links strong { color: var(--accent); }
-.layers { margin: .5rem 0 1.35rem; font-size: .92rem; }
-.layers div { display: grid; grid-template-columns: 6.5rem 1fr; padding-block: .4rem; border-bottom: 1px solid var(--line); }
-.layers dt { font-weight: 600; }
+.status, .section-guide, .disclaimer, .empty-chat, .workspace-detail { color: var(--muted); }
+.status { font-size: .88rem; }
+.workspace-scope { max-width: 68ch; margin-top: .3rem; }
+.workspace-detail { margin-top: .2rem; font-size: .88rem; }
+.workspace-links { margin-top: .6rem; font-weight: 650; font-size: .95rem; }
 .section-guide { margin-top: .25rem; }
 
 .assistant-panes { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: .75rem; }

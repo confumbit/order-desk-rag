@@ -29,10 +29,11 @@ test('six offline walkthroughs, evidence focus, and diagram paths', async ({page
   const github = page.getByRole('link', {name: 'GitHub', exact: true});
   const worked = page.getByRole('link', {name: 'Open a worked example'});
   await expect(github).toHaveAttribute('href', repo);
-  await expect(page.getByRole('link', {name: 'Methodology and limitations', exact: true}))
+  await expect(page.getByRole('link', {name: 'Retrieval methodology and limitations', exact: false}))
     .toHaveAttribute('href', repo + '#retrieval-benchmark');
-  for (const item of [github, page.getByRole('heading', {name: 'Pharmacy RAG assistant with hybrid retrieval'}),
-    page.getByText('BM25 + pgvector search', {exact: false}), worked, page.getByLabel('Your question')]) {
+  for (const item of [github, page.getByRole('heading', {name: 'Pharmacy Intelligence Assistant', exact: true}),
+    page.getByText('Explore pharmacy sales and multilingual customer conversations with hybrid RAG.', {exact: true}),
+    worked, page.getByLabel('Your question')]) {
     await expect(item).toBeInViewport({ratio: 1});
   }
   expect(await page.evaluate(() => scrollY)).toBe(0);
