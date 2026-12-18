@@ -1,4 +1,4 @@
-# Pharmacy Intelligence Assistant
+# Pharmacy Intelligence RAG Assistant
 
 [![Open the live demo](https://img.shields.io/badge/Open_live_demo-00796B?style=for-the-badge&logo=vercel&logoColor=white)](https://order-desk-rag.vercel.app/)  [Explore six saved examples](https://order-desk-rag.vercel.app/#examples) · [How it works](#architecture) · [Results](#assistant-evaluation)
 
