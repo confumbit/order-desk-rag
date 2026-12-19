@@ -34,6 +34,11 @@ export async function unlock(invite: string) {
   }));
 }
 const progressText: Record<string, string> = {
+  routing: 'Understanding your question…',
+  sql: 'Analysing records with read-only SQL…',
+  search: 'Searching conversations…',
+  reranking: 'Identifying the most relevant evidence…',
+  writing: 'Writing the answer and checking citations…',
   provider_limit: 'Gemini reached a usage limit. Checking available capacity…',
   provider_error: 'Gemini returned a temporary error. Checking whether the request can continue…',
   switching_model: 'Switching to another Gemini model after a limit or temporary error…',
@@ -41,11 +46,14 @@ const progressText: Record<string, string> = {
   retrying: 'Retrying the search request after a temporary error…',
 };
 
-async function streamedAnswer(response: Response, progress: (message: string) => void): Promise<Answer> {
+type Progress = (message: string, draft: string) => void;
+
+async function streamedAnswer(response: Response, progress: Progress): Promise<Answer> {
   const reader = response.body?.getReader();
   if (!reader) throw new DemoError('assistant_unavailable');
   const decoder = new TextDecoder();
   let pending = '';
+  let draft = '';
   try {
     while (true) {
       const {value, done} = await reader.read();
@@ -60,7 +68,13 @@ async function streamedAnswer(response: Response, progress: (message: string) =>
             /^\d+$/.test(event.retry_after ?? '') ? Number(event.retry_after) : undefined);
           return event.body;
         }
-        if (Object.hasOwn(progressText, event.progress)) progress(progressText[event.progress]);
+        if (Object.hasOwn(progressText, event.progress)) {
+          draft = '';
+          progress(progressText[event.progress], draft);
+        } else if (typeof event.claim === 'string') {
+          draft = draft ? draft + '\n' + event.claim : event.claim;
+          progress(progressText.writing, draft);
+        }
         end = pending.indexOf('\n');
       }
     }
@@ -70,7 +84,7 @@ async function streamedAnswer(response: Response, progress: (message: string) =>
 }
 
 export async function ask(question: string, turns: Exchange[], signal: AbortSignal,
-                          progress: (message: string) => void): Promise<Answer> {
+                          progress: Progress): Promise<Answer> {
   const history = turns.filter(turn => turn.result.outcome !== 'incomplete').slice(-3).map(({question, result}) => ({
     question: result.history_question ?? question,
     answer: Array.from(result.answer).slice(0, 1800).join(''), example_token: result.example_token,

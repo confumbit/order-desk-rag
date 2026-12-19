@@ -55,6 +55,7 @@ function App() {
   const [current, setCurrent] = useState(0);
   const [pending, setPending] = useState<number | null>(null);
   const [progress, setProgress] = useState('');
+  const [preview, setPreview] = useState('');
   const [elapsed, setElapsed] = useState(0);
   const [failure, setFailure] = useState<DemoError>();
   const [retryAt, setRetryAt] = useState(0);
@@ -71,7 +72,7 @@ function App() {
   useEffect(() => {
     const latest = transcript.current?.querySelector<HTMLElement>('.live-turn:last-child');
     if (latest && transcript.current) transcript.current.scrollTop = latest.offsetTop;
-  }, [thread.turns, thread.incomplete]);
+  }, [thread.turns, thread.incomplete, !!preview]);
 
   useEffect(() => {
     let active = true;
@@ -99,10 +100,13 @@ function App() {
     const started = Date.now();
     setPending(started); setElapsed(started); setFailure(undefined);
     setProgress('');
+    setPreview('');
     const timeout = window.setTimeout(() => controller.abort(), 100_000);
     try {
-      const result = await ask(question, target.turns, controller.signal, message => {
-        if (activeRequest.current === controller) setProgress(message);
+      const result = await ask(question, target.turns, controller.signal, (message, draft) => {
+        if (activeRequest.current !== controller) return;
+        setProgress(message);
+        setPreview(draft);
       });
       if (activeRequest.current !== controller) return;
       const exchange = {question, result};
@@ -128,7 +132,7 @@ function App() {
       setFailure(safe);
     } finally {
       window.clearTimeout(timeout);
-      if (activeRequest.current === controller) { activeRequest.current = null; setPending(null); }
+      if (activeRequest.current === controller) { activeRequest.current = null; setPending(null); setPreview(''); }
     }
   }
 
@@ -136,6 +140,7 @@ function App() {
     const request = activeRequest.current;
     activeRequest.current = null;
     request?.abort();
+    setPreview('');
     const fresh = {...start, id: nextId.current++};
     setThreads([fresh]); setCurrent(fresh.id); setPending(null); setFailure(undefined);
     setEvidence(null);
@@ -245,6 +250,10 @@ function App() {
               onReference={(reference, origin) => setEvidence({result: turn.result, reference, origin})}/>
             {turn.result.outcome === 'incomplete' && <p className="availability-link">Try a narrower question or <a href="#examples">explore saved examples</a>.</p>}
           </article>)}
+          {pending !== null && preview && <article className="live-turn" aria-label="Answer in progress">
+            <h3>{thread.draft.trim()}</h3>
+            <div className="answer-text">{preview}</div>
+          </article>}
         </div>
         </div>
         <EvidencePane selection={evidence} close={() => {

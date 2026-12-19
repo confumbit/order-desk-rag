@@ -330,7 +330,9 @@ def build_app(*, hosted, static=None):
             events = asyncio.Queue()
 
             def emit(event):
-                loop.call_soon_threadsafe(events.put_nowait, {"progress": event})
+                message = ({"claim": SENSITIVE.sub("[redacted]", event["claim"])}
+                           if isinstance(event, dict) else {"progress": event})
+                loop.call_soon_threadsafe(events.put_nowait, message)
 
             async def run():
                 response = await run_in_threadpool(process, question, cipher, visitor, emit)

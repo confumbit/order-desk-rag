@@ -6,6 +6,7 @@ from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 from hashlib import sha256
 import json
+from io import BytesIO
 import os
 from threading import Barrier, Lock
 import unittest
@@ -31,6 +32,80 @@ CONFIG = {"DEMO_ORIGIN": ORIGIN, "DEMO_LIVE_ENABLED": "1",
 def plan(route, **extra):
     return dict({"route": route, "clarification": "", "no_staff_reply": False,
                  "medicines": [], "expansions": []}, **extra)
+
+
+def stream(*fragments, complete=True):
+    events = [dict(candidates=[dict(content=dict(parts=[dict(text=fragment)]))])
+              for fragment in fragments]
+    if complete:
+        events.append(dict(candidates=[dict(finishReason="STOP")], usageMetadata=dict(totalTokenCount=83)))
+    response = BytesIO(b"".join(b"data: " + json.dumps(e).encode() + b"\r\n\r\n" for e in events))
+    response.status = 200
+    return response
+
+
+class StreamingTests(unittest.TestCase):
+    def ask(self, responses, route="sql"):
+        self.events = []
+        self.model = Gemini()
+        self.model.progress = self.events.append
+        self.model.quotas = MagicMock()
+        self.connection = MagicMock()
+        self.connection.getresponse.side_effect = responses
+        results = [dict(columns=["qty"], rows=[[21]])]
+        if route == "combined":
+            results.append(dict(scope={}, examples=[dict(conversation_id="a", messages=[
+                dict(message_id="one", text="When?", is_from_me=False, sent_at="2026-08-01")],
+                mentions=[], truncated=False)]))
+        with patch("tools.gemini.http.client.HTTPSConnection", return_value=self.connection), \
+             patch("tools.gemini.api_key", return_value="primary"), \
+             patch("tools.gemini.configured_key", return_value="backup"), \
+             patch.dict(os.environ, {"GEMINI_TRANSIENT_BACKUP_ENABLED": "1"}), \
+             patch.object(self.model, "_plan", return_value=plan(route)), \
+             patch.object(self.model, "_sql", return_value="SELECT SUM(qty) FROM sales"), \
+             patch("api.dispatch", side_effect=results):
+            return api.answer(api.Question(question="Show sales"), synthetic_context(), self.model)
+
+    def test_mixed_claims_split_inside_strings_and_before_delimiter(self):
+        first = json.dumps(dict(text='Recorded "₹21".', sql=True, refs=[]))
+        second = json.dumps(dict(text="Customer asked when.", sql=False, refs=[1], missing_detail=""))
+        result = self.ask([stream('{"clai', 'ms":[', first[:15], first[15:], ', ', second, ']}')], "combined")
+        self.assertEqual(self.events[:4], ["routing", "sql", "search", "writing"])
+        self.assertEqual(self.events[4:], [{"claim": 'Recorded "₹21". [SQL]'}, {"claim": "Customer asked when. [1]"}])
+        self.assertEqual(result["answer"], "\n".join(e["claim"] for e in self.events[4:]))
+        self.assertEqual(result["citations"][0]["quote"], "When?")
+        self.assertEqual(self.model.tokens, 83)
+
+    def test_bad_claims_never_preview_and_final_answer_fails_closed(self):
+        claims = [dict(text="No source.", sql=False, refs=[]), dict(text="Wrong.", sql=True, refs=[9]),
+                  dict(text="Use execute_sql next.", sql=True, refs=[])]
+        result = self.ask([stream(json.dumps(dict(claims=claims)))])
+        self.assertEqual(self.events, ["routing", "sql", "writing"])
+        self.assertEqual(result["limitations"], ["Invalid citation."])
+        self.assertNotIn("Wrong", result["answer"])
+
+    def test_in_stream_shared_limit_does_not_switch_models_or_keys(self):
+        response = BytesIO(b'data: {"error":{"code":429,"status":"RESOURCE_EXHAUSTED"}}\n\n')
+        response.status = 200
+        response.getheader = lambda name: "90"
+        with self.assertLogs("tools.gemini", level="ERROR"), self.assertRaises(QuotaExceeded):
+            self.ask([response])
+        self.model.quotas.cooldown.assert_called_once_with(90)
+        self.assertEqual(self.events[-1], "provider_limit")
+        self.assertEqual(self.model.calls, 1)
+
+    def test_interrupted_generation_restarts_fresh_on_alternate_and_backup(self):
+        old = '{"claims":[{"text":"Old.","refs":[],"sql":true},'
+        new = '{"claims":[{"text":"New.","refs":[],"sql":true}]}'
+        result = self.ask([stream(old, complete=False), stream('{"claims":[', complete=False), stream(new)])
+        self.assertEqual(self.events[3:], [{"claim": "Old. [SQL]"}, "provider_error", "switching_model",
+                                         "provider_error", "switching_connection", {"claim": "New. [SQL]"}])
+        self.assertEqual(result["answer"], "New. [SQL]")
+        calls = self.connection.request.call_args_list
+        self.assertEqual([c.args[3]["x-goog-api-key"] for c in calls], ["primary", "primary", "backup"])
+        self.assertTrue(all(c.args[1].endswith(":streamGenerateContent?alt=sse") for c in calls))
+        self.assertNotEqual(calls[0].args[1], calls[1].args[1])
+        self.assertEqual(self.model.quotas.reserve.call_count, 3)
 
 
 class FollowUpTests(unittest.TestCase):
@@ -145,6 +220,7 @@ class PublicBoundaryTests(unittest.TestCase):
         def complete(question, *, progress, **_):
             progress("provider_error")
             progress("switching_model")
+            progress({"claim": "Email user@example.invalid [SQL]"})
             return {"answer": question.question}
 
         with patch("web_entry.run_question", side_effect=complete):
@@ -154,6 +230,7 @@ class PublicBoundaryTests(unittest.TestCase):
         self.assertIn("application/x-ndjson", result.headers["content-type"])
         self.assertEqual([json.loads(line) for line in result.text.splitlines()], [
             {"progress": "provider_error"}, {"progress": "switching_model"},
+            {"claim": "Email [redacted] [SQL]"},
             {"status": 200, "body": {"answer": "Show sales"}, "retry_after": None},
         ])
         with patch("web_entry.run_question", side_effect=QuotaExceeded(reason="provider_limit", retry_after=90)):

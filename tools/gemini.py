@@ -162,6 +162,78 @@ def _internal_text(text, instructions):
                for sentence in re.split(r"[.!?]+", SYSTEM.replace(CHAT_DEFINITIONS, "") + "\n" + instructions))
 
 
+def _events(response, deadline):
+    """Bound both the SSE framing and the decoded output per attempt."""
+    size = 0
+    event = []
+    while True:
+        line = response.readline(262145)
+        size += len(line)
+        if size > 1_048_576 or len(line) > 262144 or monotonic() > deadline:
+            raise OSError("Generation stream exceeded bounds")
+        if line.startswith(b"data:"):
+            event.append(line[5:].strip())
+        if not line.strip() and event:
+            data = json.loads(b"\n".join(event))
+            event.clear()
+            if not isinstance(data, dict):
+                raise OSError("Invalid generation event")
+            yield data
+        if not line:
+            return
+
+
+def _stream_result(response, on_claim, deadline):
+    """Only complete objects in the top-level claims array can preview."""
+    decoder = json.JSONDecoder()
+    whitespace = re.compile(r"\s*")
+    delimiter = re.compile(r"\s*([,\]])")
+    output = ""
+    cursor = None
+    usage = {}
+    finished = False
+    for data in _events(response, deadline):
+        if "error" in data:
+            return data
+        usage = data.get("usageMetadata", usage)
+        for candidate in data.get("candidates", []):
+            if candidate.get("index", 0) != 0:
+                continue
+            reason = candidate.get("finishReason")
+            if reason and reason != "STOP":
+                raise RuntimeError("Incomplete response")
+            finished |= reason == "STOP"
+            for part in candidate.get("content", {}).get("parts", []):
+                if not part.get("thought"):
+                    output += part.get("text", "")
+            if len(output) > 65536:
+                raise OSError("Generation exceeded bounds")
+            if cursor is None:
+                start = re.match(r'^\s*\{\s*"claims"\s*:\s*\[', output)
+                if not start:
+                    continue
+                cursor = start.end()
+            while True:
+                try:
+                    claim, end = decoder.raw_decode(output, whitespace.match(output, cursor).end())
+                except json.JSONDecodeError:
+                    break  # JSON string or object spans provider events
+                separator = delimiter.match(output, end)
+                if not separator or not isinstance(claim, dict):
+                    break
+                cursor = separator.end()
+                on_claim(claim)
+                if separator[1] == "]":
+                    break
+    if not finished:
+        raise OSError("Interrupted generation")
+    result = json.loads(output)
+    if not isinstance(result, dict) or not isinstance(result.get("claims"), list):
+        raise OSError("Missing claims")
+    return {"usageMetadata": usage, "candidates": [
+        {"finishReason": "STOP", "content": {"parts": [{"text": output}]}}]}
+
+
 class Gemini:
     def __init__(self, *, evaluation=False, model=MODEL, evaluation_run=None):
         self.evaluation = evaluation
@@ -178,17 +250,19 @@ class Gemini:
         self.quotas = quota
         self.unavailable_models = set()
         self.progress = None
+        self.preview = None
 
     def _notify(self, event):
         if self.progress is not None:
             self.progress(event)
 
-    def _post(self, method, payload):
+    def _post(self, method, payload, *, on_claim=None):
         model, _, operation = method.partition(":")
         embedding = model == EMBEDDING_MODEL and operation in ("embedContent", "batchEmbedContents")
         if self.evaluation or (not embedding and
-                               (operation != "generateContent" or model not in HOSTED_GENERATION_MODELS)):
+                               (operation not in ("generateContent", "streamGenerateContent") or model not in HOSTED_GENERATION_MODELS)):
             return self._attempt(method, payload, api_key())
+        options = {"on_claim": on_claim} if on_claim else {}
         key = api_key()
         fallback = RERANK_MODEL if model != RERANK_MODEL else MODEL
         transient = 0
@@ -199,7 +273,7 @@ class Gemini:
             if last_error is not None or candidate != model:
                 self._notify("retrying" if embedding else "switching_model")
             try:
-                return self._attempt(candidate + ":" + operation, payload, key)
+                return self._attempt(candidate + ":" + operation, payload, key, **options)
             except quota.QuotaExceeded as exc:
                 if not exc.model_scoped:
                     raise
@@ -212,12 +286,12 @@ class Gemini:
             backup = configured_key("GAI_API_KEY_PREVIOUS")
             if backup and backup != key:
                 self._notify("switching_connection")
-                return self._attempt(method, payload, backup)
+                return self._attempt(method, payload, backup, **options)
         if last_error is not None:
             raise last_error
         raise quota.QuotaExceeded("Generation models unavailable", reason="provider_limit")
 
-    def _attempt(self, method, payload, key):
+    def _attempt(self, method, payload, key, *, on_claim=None):
         remaining = self.deadline - monotonic()
         if remaining <= 0 or self.calls >= 5:
             raise quota.QuotaExceeded("Question budget exhausted", reason="assistant_timeout")
@@ -237,13 +311,24 @@ class Gemini:
         self.calls += 1
         conn = http.client.HTTPSConnection("generativelanguage.googleapis.com", timeout=min(20, remaining))
         try:
-            conn.request("POST", "/v1beta/models/" + method, body,
+            conn.request("POST", "/v1beta/models/" + method + ("?alt=sse" if on_claim else ""), body,
                          {"Content-Type": "application/json", "x-goog-api-key": key})
             response = conn.getresponse()
-            if response.status != 200:
+            status = response.status
+            if status == 200:
+                data = (_stream_result(response, on_claim, self.deadline) if on_claim
+                        else json.loads(response.read()))
+                if "error" not in data:
+                    self.tokens += data.get("usageMetadata", {}).get("totalTokenCount", 0)
+                    return data
+                # A provider can return an error event after HTTP headers were sent.
+                error = data["error"]
+                status = 429 if error.get("status") == "RESOURCE_EXHAUSTED" else error.get("code", 503)
+                raw = json.dumps(data).encode()
+            else:
                 raw = response.read()
-                logger.error("Gemini API error status=%s model=%s", response.status, model_id)
-            if response.status == 429:
+            logger.error("Gemini API error status=%s model=%s", status, model_id)
+            if status == 429:
                 self._notify("provider_limit")
                 retry = response.getheader("Retry-After")
                 seconds = (max(60, int(retry)) if retry and retry.isascii()
@@ -255,15 +340,11 @@ class Gemini:
                     self.quotas.cooldown(seconds) if seconds else self.quotas.cooldown()
                 raise quota.QuotaExceeded("Provider rate limit", reason="provider_limit",
                                           retry_after=seconds, model_scoped=scoped)
-            if response.status in (500, 502, 503, 504):
+            if status in (500, 502, 503, 504):
                 self._notify("provider_error")
-                raise TemporaryProviderError(f"Gemini HTTP {response.status}")
-            if response.status != 200:
-                raise RuntimeError(f"Gemini HTTP {response.status}")
-            data = json.loads(response.read())
-            self.tokens += data.get("usageMetadata", {}).get("totalTokenCount", 0)
-            return data
-        except (OSError, http.client.HTTPException, json.JSONDecodeError) as exc:
+                raise TemporaryProviderError(f"Gemini HTTP {status}")
+            raise RuntimeError(f"Gemini HTTP {status}")
+        except (OSError, http.client.HTTPException, json.JSONDecodeError, UnicodeDecodeError) as exc:
             self._notify("provider_error")
             raise TemporaryProviderError("Temporary Gemini response failure") from exc
         finally:
@@ -314,6 +395,7 @@ class Gemini:
         text = json.dumps(dict(question=question, conversations=chats), ensure_ascii=False)
         if len(text.encode()) > 64_000:
             return None
+        self._notify("reranking")
         keys = [str(i) for i in range(1, len(chats) + 1)]
         fields = {i: dict(type="INTEGER", minimum=0, maximum=100) for i in keys}
         schema = dict(type="OBJECT", required=["scores", "k"], properties={
@@ -341,19 +423,22 @@ class Gemini:
             pass
         return None
 
-    def _generate(self, contents, *, model=None, **options):
+    def _generate(self, contents, *, model=None, on_claim=None, **options):
         payload = {"contents": contents, "generationConfig": {"temperature": 0, "maxOutputTokens": 2048}}
         payload.update(options)
-        result = self._post((model or self.model) + ":generateContent", payload)
+        if on_claim and not self.evaluation:
+            result = self._post((model or self.model) + ":streamGenerateContent", payload, on_claim=on_claim)
+        else:
+            result = self._post((model or self.model) + ":generateContent", payload)
         candidate = result["candidates"][0]
         if candidate.get("finishReason") != "STOP":
             raise RuntimeError("Incomplete response")
         return candidate["content"]
 
-    def _structured(self, data, instructions, fields, required, *, model=None):
+    def _structured(self, data, instructions, fields, required, *, model=None, on_claim=None):
         content = self._generate(
             [dict(role="user", parts=[dict(text=json.dumps(data, ensure_ascii=False))])],
-            model=model,
+            model=model, on_claim=on_claim,
             systemInstruction=dict(parts=[dict(text=SYSTEM + "\n" + instructions)]),
             generationConfig=dict(temperature=0, maxOutputTokens=3072,
                                   thinkingConfig=dict(thinkingLevel="minimal"),
@@ -506,6 +591,7 @@ AND (other predicates). An outcome predicate alone does not exclude follow-ups."
             return dict(role="model", parts=[dict(text=text)])
 
         if not evidence:
+            self._notify("routing")
             self.plan = self._plan(request)
             route = self.plan["route"]
             if route in ("clarify", "unsupported"):
@@ -517,6 +603,7 @@ AND (other predicates). An outcome predicate alone does not exclude follow-ups."
         if bounds := (self.plan or {}).get("dates"):
             request.update(start=bounds[0].isoformat(), end=bounds[1].isoformat())
         if not evidence and self.plan["route"] in ("combined", "sql"):
+            self._notify("sql")
             return action("execute_sql", query=self._sql(request))
 
         if not final and (not evidence or self.plan["route"] == "combined"):
@@ -529,6 +616,7 @@ AND (other predicates). An outcome predicate alone does not exclude follow-ups."
                 args["medicine_phrases"] = list(dict.fromkeys([*args["medicine_phrases"], *names]))[:5]
             if "limit" in self.plan:
                 args["limit"] = self.plan["limit"]
+            self._notify("search")
             return action("retrieve_conversations", **args)
 
         queries = [part["functionCall"]["args"]["query"] for turn in history for part in turn["parts"]
@@ -606,12 +694,16 @@ Do not repeat the gap in text or speculate beyond the cited exchange."""
         payload = dict(request=request, executed_sql=queries, evidence=evidence)
         if queries:
             payload["definitions"] = " ".join(sql_definitions(q) for q in queries)
-        result = self._structured(payload,
-                                  instructions, dict(claims=dict(type="ARRAY", items=claim)), ["claims"])
-        lines = [coverage] if coverage else []
-        for c in result["claims"]:
+
+        def render(c):
+            if not isinstance(c, dict) or not isinstance(c.get("text"), str) or type(c.get("sql")) is not bool:
+                return None
+            if not isinstance(c.get("refs"), list) or any(type(i) is not int for i in c["refs"]):
+                return None
+            if not isinstance(c.get("missing_detail", ""), str):
+                return None
             if coverage and not c["refs"]:
-                continue
+                return None
             refs = (["[SQL]"] if c["sql"] else []) + [f"[{i}]" for i in c["refs"]]
             prose = c["text"].strip()
             if c["refs"] and c.get("missing_detail"):
@@ -624,6 +716,17 @@ Do not repeat the gap in text or speculate beyond the cited exchange."""
                 prose = re.sub(r" *(?:"
                                + "|".join(map(re.escape, refs)) + r")", "", prose).strip()
             if not prose or _internal_text(prose, instructions):
-                continue
-            lines.append(" ".join([prose, *dict.fromkeys(refs)]))
+                return None
+            return " ".join([prose, *dict.fromkeys(refs)])
+
+        def preview(c):
+            line = render(c)
+            if line and (c["sql"] or c["refs"]):
+                self.preview(line)
+
+        self._notify("writing")
+        result = self._structured(payload, instructions, dict(claims=dict(type="ARRAY", items=claim)),
+                                  ["claims"], on_claim=preview if self.preview else None)
+        lines = [coverage] if coverage else []
+        lines.extend(line for c in result["claims"] if (line := render(c)))
         return answer("\n".join(lines) or "NO_EVIDENCE")

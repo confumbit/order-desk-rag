@@ -205,7 +205,7 @@ test('carry resolved choices through eviction while displaying the buyer’s wor
   }
 });
 
-test('provider fallback status appears before the answer', async ({page}) => {
+test('streamed claims reset during fallback and final citations open', async ({page}) => {
   await ready(page);
   await page.addInitScript(result => {
     const fetchRequest = window.fetch.bind(window);
@@ -214,7 +214,11 @@ test('provider fallback status appears before the answer', async ({page}) => {
       const encoder = new TextEncoder();
       const stream = new ReadableStream({
         start(controller) {
-          controller.enqueue(encoder.encode('{"progress":"switching_model"}\n'));
+          controller.enqueue(encoder.encode('{"progress":"routing"}\n'));
+          window.addEventListener('frame', event => {
+            const bytes = encoder.encode(JSON.stringify((event as CustomEvent).detail) + '\n');
+            for (const byte of bytes) controller.enqueue(Uint8Array.of(byte));
+          });
           window.addEventListener('finish-test-answer', () => {
             controller.enqueue(encoder.encode(JSON.stringify({status: 200, body: result}) + '\n'));
             controller.close();
@@ -223,13 +227,63 @@ test('provider fallback status appears before the answer', async ({page}) => {
       });
       return Promise.resolve(new Response(stream, {headers: {'Content-Type': 'application/x-ndjson'}}));
     };
-  }, answer({answer: 'Recovered answer'}));
+  }, answer({answer: 'Recovered answer [1]'}));
   await page.goto('/');
   await page.getByRole('textbox', {name: 'Your question'}).fill('Show sales');
   await page.getByRole('button', {name: 'Ask live'}).click();
-  await expect(page.getByText('Switching to another Gemini model', {exact: false})).toBeVisible();
+  const send = (detail: object) => page.evaluate(value =>
+    window.dispatchEvent(new CustomEvent('frame', {detail: value})), detail);
+  const pending = page.locator('.pending');
+  await expect(pending).toContainText('Understanding');
+  for (const [progress, label] of [['sql', 'Analysing'], ['search', 'Searching'],
+    ['reranking', 'Identifying'], ['writing', 'Writing']]) {
+    await send({progress});
+    await expect(pending).toContainText(label);
+  }
+  const draft = page.getByLabel('Answer in progress');
+  await send({claim: '₹50 [SQL]'});
+  await expect(draft).toContainText('₹50 [SQL]');
+  await send({claim: 'First attempt [1]'});
+  await expect(draft).toContainText('₹50 [SQL] First attempt [1]');
+  await expect(draft.getByRole('button')).toHaveCount(0);
+  await send({progress: 'provider_error'});
+  await expect(draft).toHaveCount(0);
+  await send({progress: 'switching_model'});
+  await expect(pending).toContainText('Switching to another Gemini model');
+  await send({progress: 'switching_connection'});
+  await expect(pending).toContainText('backup');
+  await send({claim: 'Recovered answer [1]'});
+  await expect(draft).toContainText('Recovered answer [1]');
   await page.evaluate(() => window.dispatchEvent(new Event('finish-test-answer')));
-  await expect(page.getByText('Recovered answer', {exact: true})).toBeVisible();
+  await expect(draft).toHaveCount(0);
+  await expect(page.locator('.live-turn')).toHaveCount(1);
+  await page.locator('.live-turn .citation').click();
+  await expect(page.getByRole('complementary', {name: 'Source evidence'})).toContainText('Reviewed example.');
+});
+
+test('an interrupted draft cannot enter follow-up history', async ({page}) => {
+  await ready(page);
+  await page.addInitScript(() => {
+    const original = window.fetch.bind(window);
+    let first = true;
+    window.fetch = (input, init) => {
+      if (input !== '/ask' || !first) return original(input, init);
+      first = false;
+      return Promise.resolve(new Response('{"claim":"Interrupted [1]"}\n', {
+        headers: {'Content-Type': 'application/x-ndjson'},
+      }));
+    };
+  });
+  await page.goto('/');
+  const composer = page.getByLabel('Your question');
+  await composer.fill('Show sales');
+  await composer.press('Enter');
+  await expect(page.getByRole('alert')).toContainText('temporarily unavailable');
+  await expect(page.locator('.live-turn')).toHaveCount(0);
+  await page.route('**/ask', route => route.fulfill({json: answer()}));
+  const next = page.waitForRequest('**/ask');
+  await composer.press('Enter');
+  expect((await next).postDataJSON().history).toEqual([]);
 });
 
 test('quota, outages, evidence shapes, and reset during a pending request', async ({page}) => {

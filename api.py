@@ -62,6 +62,24 @@ def _evidence(result, references, aliases):
     return payload
 
 
+def _check_citations(text, references, sql_used, *, partial=False):
+    text = re.sub(r"\[(\d+(?:\s*,\s*\d+)+)\]",
+                  lambda m: " ".join(f"[{i}]" for i in re.findall(r"\d+", m[1])), text)
+    refs = list(dict.fromkeys(int(i) for i in re.findall(r"\[(\d+)\]", text)))
+    # A mixed answer can cite SQL and chat in different claims. Require both
+    # sources across the final answer, and at least one valid source per preview.
+    problem = None
+    if any(i < 1 or i > len(references) for i in refs):
+        problem = "Invalid citation."
+    elif references and not refs and not partial:
+        problem = "Missing message citation."
+    elif ("[SQL]" in text and not sql_used) or (sql_used and "[SQL]" not in text and not partial):
+        problem = "SQL citation mismatch."
+    elif not text or (partial and not refs and "[SQL]" not in text):
+        problem = "Empty answer."
+    return text, refs, problem
+
+
 def answer(request, context, model, *, recent=(), prior_examples=(), observe=None):
     if context.index and hasattr(model, "medicine"):
         model.medicine = context.index.medicine
@@ -84,6 +102,13 @@ def answer(request, context, model, *, recent=(), prior_examples=(), observe=Non
                 result["history_question"] = model.effective_question(question)
         return result
 
+    if isinstance(model, GeminiEngine) and model.progress is not None and not model.evaluation:
+        def preview(line):
+            text, _, problem = _check_citations(line, references, sql_used, partial=True)
+            if not problem:
+                model.progress({"claim": text})
+        model.preview = preview
+
     for round_number in range(3):
         turn = model.turn(history, final=round_number == 2)
         parts = turn["parts"]
@@ -97,15 +122,9 @@ def answer(request, context, model, *, recent=(), prior_examples=(), observe=Non
                 return response("Please specify a sales metric or a question about the conversations.")
             if text == "NO_EVIDENCE":
                 return response("No supporting evidence was found in the reviewed scope.")
-            text = re.sub(r"\[(\d+(?:\s*,\s*\d+)+)\]",
-                          lambda m: " ".join(f"[{i}]" for i in re.findall(r"\d+", m[1])), text)
-            refs = list(dict.fromkeys(int(i) for i in re.findall(r"\[(\d+)\]", text)))
-            if (not text or any(i < 1 or i > len(references) for i in refs)
-                    or (references and not refs) or ("[SQL]" in text) != sql_used):
-                warnings.append("Invalid citation." if any(i < 1 or i > len(references) for i in refs)
-                                else "Missing message citation." if references and not refs
-                                else "SQL citation mismatch." if ("[SQL]" in text) != sql_used
-                                else "Empty answer.")
+            text, refs, problem = _check_citations(text, references, sql_used)
+            if problem:
+                warnings.append(problem)
                 return response("I couldn't verify the answer against the available evidence.")
             return response(text, [dict(ref=i, **references[i - 1]) for i in refs], outcome="answered")
 
