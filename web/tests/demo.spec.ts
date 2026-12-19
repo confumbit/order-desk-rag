@@ -31,7 +31,7 @@ test('six offline walkthroughs, evidence focus, and diagram paths', async ({page
   await expect(github).toHaveAttribute('href', repo);
   await expect(page.getByRole('link', {name: 'Retrieval methodology and limitations', exact: false}))
     .toHaveAttribute('href', repo + '#retrieval-benchmark');
-  for (const item of [github, page.getByRole('heading', {name: 'Pharmacy Intelligence Assistant', exact: true}),
+  for (const item of [github, page.getByRole('heading', {name: 'Pharmacy Intelligence Assistant Demo', exact: true}),
     page.getByText('Explore pharmacy sales and multilingual customer conversations with hybrid RAG.', {exact: true}),
     worked, page.getByLabel('Your question')]) {
     await expect(item).toBeInViewport({ratio: 1});

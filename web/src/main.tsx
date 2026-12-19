@@ -190,12 +190,12 @@ function App() {
       <section className="composer-card" id="composer" aria-labelledby="compose-title">
         <div className="section-line">
           <div>
-            <h1 id="compose-title">Pharmacy Intelligence Assistant</h1>
+            <h1 id="compose-title">Pharmacy Intelligence Assistant Demo</h1>
             <p className="workspace-scope">
               Explore pharmacy sales and <strong>multilingual</strong> customer conversations with <strong>hybrid RAG</strong>.
             </p>
             <p className="workspace-detail">
-              <strong>Keyword and vector search</strong> find relevant conversations. <strong>Read-only SQL</strong> verifies recorded figures.
+              <strong>Keyword and vector search</strong> find relevant conversations. <strong>Text-to-SQL</strong> verifies recorded figures.
             </p>
             <div className="workspace-links">
               <a href="#worked-example" onClick={() => {
