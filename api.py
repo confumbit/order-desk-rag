@@ -2,6 +2,7 @@
 from dataclasses import replace
 from datetime import date
 import json
+import logging
 import re
 from time import monotonic
 
@@ -13,8 +14,10 @@ from pydantic import BaseModel, ConfigDict, Field
 from retrieval.database import connect, setting
 from retrieval.search import SearchIndex
 from tools import ToolContext, dispatch
-from tools.gemini import Gemini, HOSTED_GENERATION_MODELS
+from tools.gemini import Gemini, HOSTED_GENERATION_MODELS, TemporaryProviderError
 from tools.quota import QuotaExceeded
+
+logger = logging.getLogger(__name__)
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 
@@ -125,11 +128,11 @@ def answer(request, context, model, *, recent=(), prior_examples=(), observe=Non
             text, refs, problem = _check_citations(text, references, sql_used)
             if problem:
                 warnings.append(problem)
-                return response("I couldn't verify the answer against the available evidence.")
+                return response("I couldn't verify the answer's citations. Try asking for one figure or a specific example.")
             return response(text, [dict(ref=i, **references[i - 1]) for i in refs], outcome="answered")
 
         if len(actions) != 1 or round_number == 2:
-            return response("I couldn't finish within the two-call limit.")
+            return response("I couldn't finish within the two-call limit. Ask about sales and customer conversations separately.")
         if round_number == 0 and isinstance(model, GeminiEngine) and (dates := (model.plan or {}).get("dates")):
             context = replace(context, start=dates[0], end=dates[1])
         action = actions[0]
@@ -165,7 +168,18 @@ def answer(request, context, model, *, recent=(), prior_examples=(), observe=Non
         if observe is not None:
             observe(name, result, monotonic() - started, bool(args.get("conversation_ids")))
         if "error" in result:
-            return response("The requested lookup could not be verified. Try a narrower question.")
+            reason = result["error"]
+            logger.warning("Lookup failed tool=%s reason=%s", name if name in
+                           ("execute_sql", "retrieve_conversations") else "unknown",
+                           reason if reason in ("invalid_arguments", "query_rejected", "invalid_evidence",
+                                                "analytics_unavailable", "retrieval_unavailable",
+                                                "tool_unavailable") else "other")
+            if reason in ("analytics_unavailable", "retrieval_unavailable", "tool_unavailable"):
+                return response("The records lookup was interrupted. Please retry the same question.")
+            if name == "execute_sql":
+                return response("I couldn't verify the figures from the records. Retry the question or ask for one measure, "
+                                "such as total net sales in August.")
+            return response("I couldn't verify the conversation search. Try asking about one product or one topic.")
         scope = result.get("scope", scope)
         if name == "execute_sql":
             for i, column in enumerate(result.get("columns", ())):
@@ -202,6 +216,7 @@ def run_question(request, *, prepare=None, observe=None, present=None, hosted=Fa
         return JSONResponse({"error": "invalid_dates"}, status_code=422)
     if personal_details(request.question):
         return JSONResponse({"error": "remove_personal_details"}, status_code=422)
+    stage = "configuration"
     try:
         approved = setting("GEMINI_REVIEWED_BUILD")
         if not approved:
@@ -216,7 +231,9 @@ def run_question(request, *, prepare=None, observe=None, present=None, hosted=Fa
                     return JSONResponse({"error": "assistant_unavailable"}, status_code=503)
                 model.model = selected_model
             model.quotas = None  # Hosted requests rely on Gemini’s provider limits.
+        stage = "database"
         with connect() as db, connect("analytics") as analytics:
+            stage = "snapshot"
             index = SearchIndex.load(db)
             if index.version != approved:
                 return JSONResponse({"error": "unapproved_build"}, status_code=503)
@@ -231,8 +248,10 @@ def run_question(request, *, prepare=None, observe=None, present=None, hosted=Fa
                                   start=start, end=end, search_vectors=model.search_vectors,
                                   rerank=model.rerank)
             recent, prior = prepare(context) if prepare else ((), ())
+            stage = "answer"
             result = answer(Question(question=request.question, start=start, end=end), context, model,
                             recent=recent, prior_examples=prior, observe=observe)
+            stage = "presentation"
             return present(result, context) if present else result
     except QuotaExceeded as exc:
         headers = {"Retry-After": str(exc.retry_after)} if exc.retry_after else {}
@@ -240,8 +259,19 @@ def run_question(request, *, prepare=None, observe=None, present=None, hosted=Fa
                             headers=headers)
     except InvalidHistory:
         return JSONResponse({"error": "invalid_history_reference"}, status_code=422)
-    except Exception:
-        return JSONResponse({"error": "assistant_unavailable"}, status_code=503)
+    except Exception as exc:
+        logger.error("Question failed stage=%s exception=%s",
+                     model.stage if stage == "answer" and isinstance(model, GeminiEngine) else stage,
+                     type(exc).__name__)
+        if isinstance(exc, TemporaryProviderError):
+            reason = "provider_unavailable"
+        elif stage in ("database", "snapshot"):
+            reason = "records_unavailable"
+        elif stage == "answer" and isinstance(exc, (json.JSONDecodeError, KeyError, IndexError)):
+            reason = "invalid_response"
+        else:
+            reason = "assistant_unavailable"
+        return JSONResponse({"error": reason}, status_code=503)
 
 
 class InvalidHistory(ValueError):

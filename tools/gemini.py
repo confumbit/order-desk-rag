@@ -249,10 +249,13 @@ class Gemini:
         self.plan = None
         self.quotas = quota
         self.unavailable_models = set()
+        self.stage = "initializing"
         self.progress = None
         self.preview = None
 
     def _notify(self, event):
+        if event in ("routing", "sql", "search", "reranking", "writing"):
+            self.stage = event
         if self.progress is not None:
             self.progress(event)
 
@@ -332,7 +335,8 @@ class Gemini:
                 raw = json.dumps(data).encode()
             else:
                 raw = response.read()
-            logger.error("Gemini API error status=%s model=%s", status, model_id)
+            logger.error("Gemini API error status=%s model=%s stage=%s attempt=%d",
+                         status, model_id, self.stage, self.calls)
             if status == 429:
                 self._notify("provider_limit")
                 retry = response.getheader("Retry-After")

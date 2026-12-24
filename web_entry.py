@@ -4,6 +4,7 @@ from datetime import date
 from hmac import compare_digest, digest as hmac_digest
 from ipaddress import ip_address
 import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -259,7 +260,8 @@ def build_app(*, hosted, static=None):
             return reply(result)
         except QuotaExceeded as exc:
             return reply({"error": exc.reason}, 429, retry=exc.retry_after)
-        except Exception:
+        except Exception as exc:
+            logging.getLogger(__name__).error("Demo request failed exception=%s", type(exc).__name__)
             return reply({"error": "assistant_unavailable"}, 503)
 
     @web.post("/ask")
@@ -298,9 +300,14 @@ def build_app(*, hosted, static=None):
                 loop.call_soon_threadsafe(events.put_nowait, message)
 
             async def run():
-                response = await run_in_threadpool(process, question, cipher, visitor, emit)
-                await events.put({"status": response.status_code, "body": json.loads(response.body),
-                                  "retry_after": response.headers.get("Retry-After")})
+                try:
+                    response = await run_in_threadpool(process, question, cipher, visitor, emit)
+                    event = {"status": response.status_code, "body": json.loads(response.body),
+                             "retry_after": response.headers.get("Retry-After")}
+                except Exception as exc:
+                    logging.getLogger(__name__).error("Stream failed exception=%s", type(exc).__name__)
+                    event = {"status": 503, "body": {"error": "stream_interrupted"}}
+                await events.put(event)
 
             worker = asyncio.create_task(run())
             try:

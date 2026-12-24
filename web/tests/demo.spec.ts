@@ -278,7 +278,7 @@ test('an interrupted draft cannot enter follow-up history', async ({page}) => {
   const composer = page.getByLabel('Your question');
   await composer.fill('Show sales');
   await composer.press('Enter');
-  await expect(page.getByRole('alert')).toContainText('temporarily unavailable');
+  await expect(page.getByRole('alert')).toContainText('answer stream was interrupted');
   await expect(page.locator('.live-turn')).toHaveCount(0);
   await page.route('**/ask', route => route.fulfill({json: answer()}));
   const next = page.waitForRequest('**/ask');
@@ -295,7 +295,11 @@ test('quota, outages, evidence shapes, and reset during a pending request', asyn
     await page.getByRole('button', {name: 'Ask live'}).click();
   };
   for (const [error, status, copy] of [
-    ['provider_limit', 429, 'Free-tier capacity'], ['daily_limit', 429, 'Today’s free demo allowance'],
+    ['provider_unavailable', 503, 'Gemini is temporarily unavailable'],
+    ['records_unavailable', 503, 'pharmacy records could not be loaded'],
+    ['assistant_timeout', 503, 'took too long'],
+    ['invalid_response', 503, 'unreadable response'],
+    ['provider_limit', 429, 'Gemini reached its usage limit'], ['daily_limit', 429, 'Today’s free demo allowance'],
     ['assistant_unavailable', 503, 'Live answers are temporarily unavailable'],
     ['invalid_dates', 422, 'Choose dates within'],
   ] as const) {

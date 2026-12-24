@@ -17,10 +17,12 @@ export class DemoError extends Error {
 }
 
 async function json<T>(response: Response): Promise<T> {
-  if (response.ok) return response.json() as Promise<T>;
+  if (response.ok) return response.json().catch(() => { throw new DemoError('invalid_response'); }) as Promise<T>;
   const body = await response.json().catch(() => ({})) as {error?: string};
   const seconds = response.headers.get('Retry-After');
-  throw new DemoError(body.error ?? 'assistant_unavailable',
+  const fallback = response.status === 429 ? 'provider_limit' :
+    [408, 504].includes(response.status) ? 'assistant_timeout' : 'assistant_unavailable';
+  throw new DemoError(body?.error ?? fallback,
     seconds && /^\d+$/.test(seconds) ? Number(seconds) : undefined);
 }
 
@@ -45,14 +47,14 @@ type Progress = (message: string, draft: string) => void;
 
 async function streamedAnswer(response: Response, progress: Progress): Promise<Answer> {
   const reader = response.body?.getReader();
-  if (!reader) throw new DemoError('assistant_unavailable');
+  if (!reader) throw new DemoError('stream_interrupted');
   const decoder = new TextDecoder();
   let pending = '';
   let draft = '';
   try {
     while (true) {
       const {value, done} = await reader.read();
-      if (done) throw new DemoError('assistant_unavailable');
+      if (done) throw new DemoError('stream_interrupted');
       pending += decoder.decode(value, {stream: true});
       let end = pending.indexOf('\n');
       while (end !== -1) {
@@ -73,6 +75,9 @@ async function streamedAnswer(response: Response, progress: Progress): Promise<A
         end = pending.indexOf('\n');
       }
     }
+  } catch (error) {
+    if (error instanceof DemoError) throw error;
+    throw new DemoError(error instanceof SyntaxError ? 'invalid_response' : 'stream_interrupted');
   } finally {
     await reader.cancel().catch(() => undefined);
   }
@@ -90,9 +95,9 @@ export async function ask(question: string, turns: Exchange[], signal: AbortSign
   });
   const result = response.ok && response.headers.get('Content-Type')?.startsWith('application/x-ndjson')
     ? await streamedAnswer(response, progress) : await json<Answer>(response);
-  if (typeof result.answer !== 'string' || !Array.isArray(result.citations) ||
+  if (!result || typeof result.answer !== 'string' || !Array.isArray(result.citations) ||
       !Array.isArray(result.limitations) || !Array.isArray(result.tools) || !result.scope) {
-    throw new DemoError('assistant_unavailable');
+    throw new DemoError('invalid_response');
   }
   return result;
 }

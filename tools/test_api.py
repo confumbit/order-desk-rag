@@ -191,6 +191,10 @@ class ApiTests(unittest.TestCase):
             response = self.client.post("/ask", json={"question": "Sales?"})
             self.assertEqual(response.status_code, 503)
             self.assertNotIn("secret", response.text)
+            self.assertEqual(response.json()["error"], "records_unavailable")
+        with patch("api.answer", side_effect=api.TemporaryProviderError("secret")):
+            response = self.client.post("/ask", json={"question": "Sales?"})
+            self.assertEqual(response.json(), {"error": "provider_unavailable"})
         for data in ({"question": "secret", "exhaustive": True},
                      {"question": "secret", "start": "2026-09-02", "end": "2026-09-01"},
                      {"question": "secret@example.com"}):

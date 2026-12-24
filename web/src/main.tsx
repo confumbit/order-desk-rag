@@ -17,13 +17,31 @@ const published = import.meta.env.VITE_RELEASE === '1';
 
 function message(error: DemoError) {
   switch (error.reason) {
+    case 'status_unavailable':
+      return 'The demo could not check live access. Reload the page to reconnect.';
+    case 'provider_unavailable':
+      return 'Gemini is temporarily unavailable after retries. Wait a moment and resend your question.';
+    case 'records_unavailable':
+      return 'The pharmacy records could not be loaded. Please retry in a few minutes.';
+    case 'assistant_timeout':
+      return 'This question took too long to complete. Retry it or ask about one product at a time.';
+    case 'stream_interrupted':
+      return 'The answer stream was interrupted. Your question is ready to retry.';
+    case 'network_error':
+      return 'The browser lost contact with the demo. Check your connection and try again.';
+    case 'invalid_response':
+      return 'The assistant returned an incomplete or unreadable response. Send your question again.';
+    case 'reviewed_data_access_disabled':
+    case 'unapproved_build':
+      return 'Live questions are paused until the demo dataset is verified. You can still browse saved answers.';
     case 'minute_limit':
       return 'This demo uses a free AI plan and has reached its temporary usage limit. Try again shortly or explore a saved example.';
     case 'daily_limit':
       return 'Today’s free demo allowance has been used. Saved conversations and their evidence are still available.';
     case 'provider_limit':
+      return 'Gemini reached its usage limit. Try again later.';
     case 'request_budget_reached':
-      return 'Free-tier capacity has paused live answers. Try again later or explore a saved example.';
+      return 'This request exceeded the available budget. Try a shorter question.';
     case 'in_flight':
       return 'A question is already running. Wait for it to finish before retrying.';
     case 'access_denied':
@@ -74,7 +92,7 @@ function App() {
   useEffect(() => {
     let active = true;
     availability().then(value => { if (active) setState(value); })
-      .catch(() => { if (active) setState('offline'); });
+      .catch(() => { if (active) { setState('offline'); setFailure(new DemoError('status_unavailable')); } });
     return () => { active = false; };
   }, []);
   useEffect(() => {
@@ -111,13 +129,14 @@ function App() {
       else update(target.id, {turns: [...target.turns, exchange], incomplete: undefined, draft: ''});
     } catch (error) {
       if (activeRequest.current !== controller) return;
-      const safe = error instanceof DemoError ? error : new DemoError('assistant_unavailable');
+      const safe = controller.signal.aborted ? new DemoError('assistant_timeout') :
+        error instanceof DemoError ? error : new DemoError(error instanceof TypeError ? 'network_error' : 'assistant_unavailable');
       if (safe.reason === 'access_denied') {
         const refreshed = await availability().catch(() => 'offline' as const);
         if (activeRequest.current !== controller) return;
         setState(refreshed);
         setFailure(new DemoError(refreshed === 'ready' ? 'session_refreshed' :
-          refreshed === 'region_unavailable' ? 'region_unavailable' : 'access_denied'));
+          refreshed === 'region_unavailable' ? 'region_unavailable' : refreshed === 'offline' ? 'status_unavailable' : 'access_denied'));
         return;
       }
       if (safe.reason === 'live_disabled') setState('disabled');

@@ -1,5 +1,6 @@
 """Bounded PostgreSQL SELECTs over scoped records."""
 import json
+import logging
 from datetime import date, time
 from decimal import Decimal, ROUND_HALF_UP
 
@@ -352,7 +353,8 @@ def execute_sql(db, query, *, allowed, start=None, end=None, selected_chats=None
             cursor = db.execute(_scoped_report(statement, relations, selection=selection), params)
             columns = [field.name for field in cursor.description]
             rows = cursor.fetchall()
-    except Exception:
+    except Exception as exc:
+        logging.getLogger(__name__).warning("SQL execution failed exception=%s", type(exc).__name__)
         raise ValueError("SQL unavailable or rejected") from None
     scope = dict(start=str(start) if start else None, end=str(end) if end else None,
                  allowed_episodes=len(allowed))
