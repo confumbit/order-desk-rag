@@ -48,6 +48,32 @@ class GeminiErrorTests(unittest.TestCase):
             self.assertEqual([c.args[0].split(":")[0] for c in send.call_args_list],
                              [MODEL, RERANK_MODEL, "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.6-flash"])
 
+    def test_first_reserve_outage_still_allows_second_after_lite_limits(self):
+        client = Gemini()
+        client.quotas = None
+        client.unavailable_models.update((MODEL, RERANK_MODEL))
+        with patch("tools.gemini.api_key", return_value="primary"), \
+                patch("tools.gemini.configured_key", return_value=""), \
+                patch.object(client, "_attempt", side_effect=[TemporaryProviderError(), {"ok": True}]) as send:
+            self.assertEqual(client._post(MODEL + ":generateContent", {}), {"ok": True})
+            self.assertEqual([c.args[0] for c in send.call_args_list],
+                             ["gemini-3.8-flash:generateContent", "gemini-3.6-flash:generateContent"])
+
+    def test_reserve_adapts_thinking_without_changing_the_next_attempt(self):
+        payload = {"generationConfig": {"thinkingConfig": {"thinkingLevel": "minimal"}}}
+        client = Gemini()
+        client.quotas = None
+        with patch("tools.gemini.http.client.HTTPSConnection") as conn:
+            response = conn.return_value.getresponse.return_value
+            response.status = 200
+            response.read.return_value = b'{}'
+            for model in ("gemini-3.8-flash", "gemini-3.6-flash"):
+                client._attempt(model + ":generateContent", payload, "synthetic")
+            import json
+            levels = [json.loads(c.args[2])["generationConfig"]["thinkingConfig"]["thinkingLevel"]
+                      for c in conn.return_value.request.call_args_list]
+            self.assertEqual(levels, ["low", "minimal"])
+
     def test_logs_provider_errors_before_handling_rate_limit(self):
         response = MagicMock(status=429)
         response.read.return_value = b'{"error":{"status":"RESOURCE_EXHAUSTED"}}'

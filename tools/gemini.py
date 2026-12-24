@@ -280,7 +280,8 @@ class Gemini:
             candidates.extend(m for m in RESERVE_MODELS if m not in candidates)
         for candidate in candidates:
             # Preserve transient recovery. Reserve Flash capacity for scoped quota failures.
-            if candidate in RESERVE_MODELS and candidate != model and transient:
+            if (candidate in RESERVE_MODELS and candidate != model and transient
+                    and not {MODEL, RERANK_MODEL} <= self.unavailable_models):
                 break
             if candidate in self.unavailable_models:
                 continue
@@ -309,6 +310,11 @@ class Gemini:
         remaining = self.deadline - monotonic()
         if remaining <= 0 or (self.quotas is not None and self.calls >= 5):
             raise quota.QuotaExceeded("Question budget exhausted", reason="assistant_timeout")
+        # A fallback can reuse a Flash-Lite request. Flash 3.8 rejects minimal thinking.
+        config = payload.get("generationConfig", {})
+        thinking = config.get("thinkingConfig", {})
+        if method.startswith("gemini-3.8-flash:") and thinking.get("thinkingLevel") == "minimal":
+            payload = dict(payload, generationConfig=dict(config, thinkingConfig=dict(thinking, thinkingLevel="low")))
         body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode()
         # Local estimate includes request framing. Embeddings use a UTF-8 byte bound.
         embedding = method.startswith(EMBEDDING_MODEL + ":")
