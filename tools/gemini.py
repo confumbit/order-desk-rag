@@ -17,7 +17,8 @@ MODEL = "gemini-3.5-flash-lite"
 RERANK_MODEL = "gemini-3.1-flash-lite"
 ROUTER_MODEL = "gemini-3.1-flash-lite"
 JUDGE_MODEL = "gemini-3.1-flash-lite"
-HOSTED_GENERATION_MODELS = frozenset((MODEL, RERANK_MODEL, "gemini-3.6-flash", "gemini-3.8-flash"))
+RESERVE_MODELS = ("gemini-3.8-flash", "gemini-3.6-flash")
+HOSTED_GENERATION_MODELS = frozenset((MODEL, RERANK_MODEL, *RESERVE_MODELS))
 
 
 class TemporaryProviderError(RuntimeError):
@@ -274,7 +275,13 @@ class Gemini:
         fallback = RERANK_MODEL if model != RERANK_MODEL else MODEL
         transient = 0
         last_error = None
-        for candidate in (model, model if embedding else fallback):
+        candidates = [model, model if embedding else fallback]
+        if self.quotas is None and not embedding:
+            candidates.extend(m for m in RESERVE_MODELS if m not in candidates)
+        for candidate in candidates:
+            # Preserve transient recovery. Reserve Flash capacity for scoped quota failures.
+            if candidate in RESERVE_MODELS and candidate != model and transient:
+                break
             if candidate in self.unavailable_models:
                 continue
             if last_error is not None or candidate != model:

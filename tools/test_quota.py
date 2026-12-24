@@ -23,7 +23,7 @@ class QuotaTests(unittest.TestCase):
         self.now += seconds
 
     def test_generation_and_embedding_have_separate_limits(self):
-        for _ in range(10):
+        for _ in range(15):
             quota.reserve(100)
         with self.assertRaises(quota.QuotaExceeded):
             quota.reserve(1)
@@ -35,7 +35,7 @@ class QuotaTests(unittest.TestCase):
         quota.reserve(1)
 
     def test_token_limits(self):
-        quota.reserve(199999)
+        quota.reserve(249999)
         with self.assertRaises(quota.QuotaExceeded):
             quota.reserve(2)
         quota.reserve(20000, embedding=True)
@@ -45,13 +45,13 @@ class QuotaTests(unittest.TestCase):
             quota.reserve(20001, embedding=True, evaluation=True)
 
     def test_evaluation_waits_and_persists_attempts(self):
-        for _ in range(10):
+        for _ in range(15):
             quota.reserve(1, evaluation=True)
         before = self.now
         quota.reserve(1, evaluation=True)
         self.assertEqual(self.now - before, 60)
         state = json.loads(self.path.read_text())
-        self.assertEqual(state["evaluation_attempts"], 11)
+        self.assertEqual(state["evaluation_attempts"], 16)
         state["evaluation_attempts"] = 149
         self.path.write_text(json.dumps(state))
         quota.reserve(1, embedding=True, evaluation=True)
@@ -60,8 +60,8 @@ class QuotaTests(unittest.TestCase):
         quota.reserve(1)
 
     def test_daily_limits_use_pacific_midnight(self):
-        for _ in range(35):
-            for _ in range(10):
+        for minute in range(34):
+            for _ in range(min(15, 500 - minute * 15)):
                 quota.reserve(1)
             self.advance(60)
         with self.assertRaises(quota.QuotaExceeded):
@@ -89,8 +89,8 @@ class QuotaTests(unittest.TestCase):
         judge = "gemini-3.8-flash"
         app = "gemini-3.5-flash-lite"
         quota._write({"events": [], "until": 0, "evaluation_attempts": 150})
-        for _ in range(5):
-            for _ in range(4):
+        for _ in range(4):
+            for _ in range(5):
                 quota.reserve(1, model=judge, evaluation=True, evaluation_run="new-run")
             with self.assertRaises(quota.QuotaExceeded):
                 quota.reserve(1, model=judge)
@@ -98,7 +98,7 @@ class QuotaTests(unittest.TestCase):
             self.advance(60)
         with self.assertRaisesRegex(quota.QuotaExceeded, "daily"):
             quota.reserve(1, model=judge)
-        self.assertEqual(quota._read()["evaluation_runs"]["new-run"], 25)
+        self.assertEqual(quota._read()["evaluation_runs"]["new-run"], 24)
         self.assertEqual(quota._read()["evaluation_attempts"], 150)
 
     def test_invalid_estimate(self):

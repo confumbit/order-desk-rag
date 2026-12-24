@@ -36,6 +36,18 @@ class GeminiErrorTests(unittest.TestCase):
                 client._post(method, {})
             send.assert_called_once_with(method, {}, "primary")
 
+    def test_hosted_model_limits_use_flash_reserves_and_remember_rejections(self):
+        client = Gemini()
+        client.quotas = None
+        with patch("tools.gemini.api_key", return_value="primary"), \
+                patch("tools.gemini.configured_key", return_value=""), \
+                patch.object(client, "_attempt") as send:
+            send.side_effect = [QuotaExceeded(model_scoped=True) for _ in range(3)] + [{"ok": True}, {"ok": True}]
+            for model in (MODEL, RERANK_MODEL):
+                self.assertEqual(client._post(model + ":generateContent", {}), {"ok": True})
+            self.assertEqual([c.args[0].split(":")[0] for c in send.call_args_list],
+                             [MODEL, RERANK_MODEL, "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.6-flash"])
+
     def test_logs_provider_errors_before_handling_rate_limit(self):
         response = MagicMock(status=429)
         response.read.return_value = b'{"error":{"status":"RESOURCE_EXHAUSTED"}}'

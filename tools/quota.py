@@ -63,10 +63,10 @@ def _write(state):
 
 
 _MODEL_LIMITS = {
-    "generation": (10, 200_000, 350),  # Gemini 3.1 Flash-Lite, including existing events
-    "gemini-3.5-flash-lite": (12, 200_000, 400),
-    "gemini-3.8-flash": (4, 200_000, 20),
-    "gemini-3.6-flash": (4, 200_000, 20),
+    "generation": (15, 250_000, 500),  # Gemini 3.1 Flash-Lite, including existing events
+    "gemini-3.5-flash-lite": (15, 250_000, 500),
+    "gemini-3.8-flash": (5, 250_000, 20),
+    "gemini-3.6-flash": (5, 250_000, 20),
     "embedding": (60, 20_000, 800),
 }
 

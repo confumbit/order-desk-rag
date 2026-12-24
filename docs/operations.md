@@ -89,13 +89,14 @@ The API and synthetic evaluator share the following local ceilings. Other client
 
 | Model | Attempts per minute | Estimated input tokens per minute | Attempts per Pacific day |
 | --- | ---: | ---: | ---: |
-| Gemini 3.5 Flash-Lite for SQL and answers | 12 | 200,000 | 400 |
-| Gemini 3.1 Flash-Lite for routing, reranking and RAGAS | 10 | 200,000 | 350 |
+| Gemini 3.5 Flash-Lite for SQL and answers | 15 | 250,000 | 500 |
+| Gemini 3.1 Flash-Lite for routing, reranking and RAGAS | 15 | 250,000 | 500 |
+| Gemini 3.8 Flash and 3.6 Flash (each) | 5 | 250,000 | 20 |
 | Gemini Embedding 2 | 60 | 20,000 | 800 |
 
 The [Phase 3 evaluation](../evaluation/README.md#assistant-replay) has an additional persistent 150-attempt cap across all models. The 13-question model comparison uses its own persistent 100-attempt budget. Reservations include failures. Evaluation pins the selected model and waits for rolling minute capacity. The ignored `data/local/gemini-quota.json` stores timestamps, model categories, estimates and the evaluation counter. These local limits apply only to processes sharing the same file.
 
-Live requests can try the other Flash-Lite model after a model-specific quota rejection or temporary provider error. A project-wide or unclassified 429 ends the request with a provider limit message. Embeddings keep the configured embedding model so vectors remain comparable. Hosted generation and embedding requests prefer `GAI_API_KEY_PREVIOUS` when configured. Two transient failures can trigger one final attempt through `GAI_API_KEY` when `GEMINI_TRANSIENT_BACKUP_ENABLED=1` is set. Enable that option only for an approved Gemini connection. Every attempt observes the question deadline. JSON remains the default for other clients.
+Live requests can try the other Flash-Lite model after a model-specific quota rejection or temporary provider error. A project-wide or unclassified 429 ends the request with a provider limit message. After both Flash-Lite models reach explicit model-specific limits, hosted requests can use 3.8 Flash then 3.6 Flash. Each reserve has 20 requests per day on the reviewed plan. Embeddings keep the configured embedding model so vectors remain comparable. Hosted generation and embedding requests prefer `GAI_API_KEY_PREVIOUS` when configured. Two transient failures can trigger one final attempt through `GAI_API_KEY` when `GEMINI_TRANSIENT_BACKUP_ENABLED=1` is set. Enable that option only for an approved Gemini connection. Every attempt observes the question deadline. JSON remains the default for other clients.
 
 The web client requests `application/x-ndjson` from `POST /ask`. Each line carries a progress code, a provisional claim or the terminal status and body. Progress follows the actual route, including provider recovery. Only final synthesis uses Gemini streaming. A preview requires a complete claim with a valid reference to available SQL results or retrieved messages. Server-side redaction runs before display. Citation checks verify source references, not factual entailment.
 
