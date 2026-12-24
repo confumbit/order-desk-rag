@@ -1,14 +1,9 @@
 """Phase 4 checks with synthetic dialogue, scripted model outputs and no external calls."""
-from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
-from copy import deepcopy
 from dataclasses import replace
-from datetime import date, datetime, timedelta, timezone
-from hashlib import sha256
+from datetime import date
 import json
 from io import BytesIO
 import os
-from threading import Barrier, Lock
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -16,17 +11,18 @@ from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
 
 import api
-from tools.gemini import Gemini
-from tools.hosted_quota import HostedQuota, LEASE_SECONDS, _begin, _finish, _reserve
+from tools.gemini import Gemini, TemporaryProviderError
 from tools.quota import QuotaExceeded
 from tools.test_tools import synthetic_context
 from web_entry import WebQuestion, WebTurn, _seal, build_app
 
 D1, D2 = date(2026, 8, 1), date(2026, 8, 2)
 ORIGIN = "https://demo.example.test"
+LOOPBACK = "http://127.0.0.1:5173"
+ELIGIBLE = {"x-vercel-ip-country": "IN", "x-vercel-forwarded-for": "192.0.2.2"}
 CONFIG = {"DEMO_ORIGIN": ORIGIN, "DEMO_LIVE_ENABLED": "1",
           "DEMO_SESSION_KEY": Fernet.generate_key().decode(),
-          "DEMO_INVITE_SHA256": sha256(b"offline-invitation").hexdigest()}
+          "DEMO_PUBLIC_ACCESS": "1", "DEMO_PUBLIC_COUNTRIES": "IN,US"}
 
 
 def plan(route, **extra):
@@ -106,6 +102,46 @@ class StreamingTests(unittest.TestCase):
         self.assertTrue(all(c.args[1].endswith(":streamGenerateContent?alt=sse") for c in calls))
         self.assertNotEqual(calls[0].args[1], calls[1].args[1])
         self.assertEqual(self.model.quotas.reserve.call_count, 3)
+
+
+    def test_hosted_key_preference_and_transient_recovery(self):
+        model = Gemini()
+        model.quotas = None
+        with patch("tools.gemini.api_key", return_value="original"), \
+                patch("tools.gemini.configured_key", return_value="alternate"), \
+                patch.dict(os.environ, {"GEMINI_TRANSIENT_BACKUP_ENABLED": "1"}), \
+                patch.object(model, "_attempt", side_effect=[
+                    TemporaryProviderError(), TemporaryProviderError(), {"ok": True}]) as send:
+            self.assertEqual(model._post(model.model + ":generateContent", {}), {"ok": True})
+        self.assertEqual([c.args[2] for c in send.call_args_list], ["alternate", "alternate", "original"])
+
+    def test_hosted_synthesis_can_recover_after_five_attempts(self):
+        model = Gemini()
+        model.quotas = None
+        model.calls = 5
+        connection = MagicMock()
+        connection.getresponse.side_effect = [stream("{}", complete=False), stream('{"claims":[]}')]
+        with patch("tools.gemini.http.client.HTTPSConnection", return_value=connection), \
+                patch("tools.gemini.api_key", return_value="primary"), \
+                patch("tools.gemini.configured_key", return_value=""), \
+                patch("tools.gemini.quota.reserve", side_effect=AssertionError("local counter")):
+            model._generate([], on_claim=lambda claim: None)
+        self.assertEqual(model.calls, 7)
+
+    def test_hosted_provider_limit_is_reported(self):
+        model = Gemini()
+        model.quotas = None
+        response = MagicMock(status=429)
+        response.read.return_value = b'{"error":{}}'
+        response.getheader.return_value = "90"
+        with patch("tools.gemini.http.client.HTTPSConnection") as conn, \
+                patch("tools.gemini.api_key", return_value="primary"), \
+                patch("tools.gemini.configured_key", return_value=""), \
+                self.assertLogs("tools.gemini", level="ERROR"), self.assertRaises(QuotaExceeded) as raised:
+            conn.return_value.getresponse.return_value = response
+            model._generate([])
+        self.assertEqual(raised.exception.retry_after, 90)
+        self.assertEqual(model.calls, 1)
 
 
 class FollowUpTests(unittest.TestCase):
@@ -200,22 +236,22 @@ class FollowUpTests(unittest.TestCase):
 
 class PublicBoundaryTests(unittest.TestCase):
     def setUp(self):
-        env = patch.dict(os.environ, CONFIG)
+        env = patch.dict(os.environ, dict(CONFIG, DEMO_ORIGIN=LOOPBACK))
         env.start()
         self.addCleanup(env.stop)
-        self.client = TestClient(build_app(hosted=False), base_url=ORIGIN, headers={"Origin": ORIGIN})
+        self.client = TestClient(build_app(hosted=False), base_url=LOOPBACK, headers={"Origin": LOOPBACK})
         self.addCleanup(self.client.close)
         self.context = replace(synthetic_context(), start=D1, end=D2)
         self.cipher = Fernet(CONFIG["DEMO_SESSION_KEY"])
 
-    def unlock(self):
-        result = self.client.post("/demo-session", json={"invite": "offline-invitation"})
-        self.assertEqual(result.status_code, 200)
+    def open_session(self):
+        result = self.client.get("/demo-status")
+        self.assertEqual(result.json(), {"state": "ready"})
         self.assertIn("HttpOnly", result.headers["set-cookie"])
         self.assertIn("SameSite=strict", result.headers["set-cookie"])
 
     def test_stream_returns_progress_before_final_answer_or_error(self):
-        self.unlock()
+        self.open_session()
 
         def complete(question, *, progress, **_):
             progress("provider_error")
@@ -240,13 +276,11 @@ class PublicBoundaryTests(unittest.TestCase):
             "status": 429, "body": {"error": "provider_limit"}, "retry_after": "90",
         })
 
-    def test_hosted_public_session_needs_no_invitation_and_checks_region(self):
-        eligible = {"x-vercel-ip-country": "IN", "x-vercel-forwarded-for": "192.0.2.2"}
-        with patch.dict(os.environ, {"DEMO_PUBLIC_ACCESS": "1", "DEMO_PUBLIC_COUNTRIES": "IN,US",
-                                     "DEMO_INVITE_SHA256": ""}), \
+    def test_hosted_public_session_checks_region(self):
+        eligible = ELIGIBLE
+        with patch.dict(os.environ, CONFIG), \
                 TestClient(build_app(hosted=True), base_url=ORIGIN, headers={"Origin": ORIGIN}) as client, \
                 patch("web_entry._certificate", return_value="synthetic-ca"), \
-                patch("web_entry.HostedQuota") as quota, \
                 patch("web_entry.run_question", return_value={"answer": "Public"}) as run:
             self.assertEqual(client.get("/demo-status").json(), {"state": "region_unavailable"})
             issued = client.get("/demo-status", headers=eligible)
@@ -260,13 +294,19 @@ class PublicBoundaryTests(unittest.TestCase):
             self.assertEqual(replay.status_code, 403)
             response = client.post("/ask", headers=eligible, json=question)
             self.assertEqual(response.json(), {"answer": "Public"})
-            quota.return_value.question.assert_called_once()
-            self.assertEqual(quota.return_value.question.call_args.kwargs, {"meter_questions": False})
-            run.assert_called_once()
+            self.assertTrue(run.call_args.kwargs["hosted"])
 
-    def test_loopback_can_open_a_session_without_an_invitation(self):
-        local = "http://127.0.0.1:5173"
-        with patch.dict(os.environ, {"DEMO_ORIGIN": local, "DEMO_INVITE_SHA256": ""}), \
+    def test_hosted_public_switch_can_pause_live_access(self):
+        with patch.dict(os.environ, dict(CONFIG, DEMO_PUBLIC_ACCESS="0")), \
+                TestClient(build_app(hosted=True), base_url=ORIGIN,
+                           headers={"Origin": ORIGIN, **ELIGIBLE}) as client:
+            self.assertEqual(client.get("/demo-status").json(), {"state": "disabled"})
+            self.assertEqual(client.post("/ask", json={"question": "Sales?"}).status_code, 503)
+            self.assertEqual(client.post("/demo-session", json={}).status_code, 404)
+
+    def test_loopback_opens_session_and_requires_origin(self):
+        local = LOOPBACK
+        with patch.dict(os.environ, {"DEMO_ORIGIN": local}), \
                 TestClient(build_app(hosted=False), base_url=local) as client, \
                 patch("web_entry.run_question", return_value={"answer": "Local"}) as run:
             response = client.get("/demo-status")
@@ -280,7 +320,7 @@ class PublicBoundaryTests(unittest.TestCase):
     def test_disabled_denied_and_input_checked_before_external_calls(self):
         with patch("web_entry.run_question") as run:
             self.assertEqual(self.client.post("/ask", json={"question": "Sales?"}).status_code, 403)
-            self.unlock()
+            self.open_session()
             response = self.client.post("/ask", headers={"Origin": "https://other.test"}, json={"question": "Sales?"})
             self.assertEqual(response.status_code, 403)
             for extra in (
@@ -371,9 +411,10 @@ class PublicBoundaryTests(unittest.TestCase):
             self.assertEqual(public["outcome"], "clarify")
             history.append(dict(question=public["history_question"], answer=public["answer"]))
 
-    def test_hosted_cookie_and_quota_storage_outage_fail_closed(self):
-        with TestClient(build_app(hosted=True), base_url=ORIGIN, headers={"Origin": ORIGIN}) as client:
-            result = client.post("/demo-session", json={"invite": "offline-invitation"})
+    def test_hosted_cookie_and_certificate_failure(self):
+        with patch.dict(os.environ, CONFIG), TestClient(build_app(hosted=True), base_url=ORIGIN,
+                headers={"Origin": ORIGIN, **ELIGIBLE}) as client:
+            result = client.get("/demo-status")
             self.assertIn("Secure", result.headers["set-cookie"])
             with patch("web_entry._certificate", side_effect=RuntimeError("private detail")), \
                     patch("web_entry.run_question") as run:
@@ -381,66 +422,6 @@ class PublicBoundaryTests(unittest.TestCase):
             self.assertEqual(response.json(), {"error": "assistant_unavailable"})
             self.assertEqual(response.headers["Cache-Control"], "private, no-store")
             run.assert_not_called()
-
-
-class QuotaTests(unittest.TestCase):
-    def test_atomic_cross_instance_lease_and_failed_questions_are_charged(self):
-        mutex, barrier, state = Lock(), Barrier(2), {}
-        now = datetime(2026, 8, 1, 12, tzinfo=timezone.utc)
-
-        @contextmanager
-        def connection(*args, **kwargs):
-            with mutex:
-                db = MagicMock()
-                db.execute.return_value.fetchone.return_value = deepcopy(state), now
-                yield db
-                for call in db.execute.call_args_list:
-                    if call.args[0].startswith("UPDATE"):
-                        state.update(call.args[1][0].obj)
-                self.assertIn("FOR UPDATE", db.execute.call_args_list[0].args[0])
-
-        def attempt():
-            limiter = HostedQuota("synthetic-ca.pem")
-            try:
-                with limiter.question("visitor"):
-                    barrier.wait(timeout=5)
-                    raise TimeoutError
-            except TimeoutError:
-                return "timeout"
-            except QuotaExceeded as exc:
-                barrier.wait(timeout=5)
-                return exc.reason
-
-        with patch("tools.hosted_quota.psycopg.connect", connection), patch.dict(os.environ, {
-            "DEMO_QUOTA_DATABASE_URL": "postgresql://rag_demo_quota@offline.aivencloud.com/demo",
-        }), ThreadPoolExecutor(2) as pool:
-            jobs = [pool.submit(attempt) for _ in range(2)]
-            self.assertCountEqual([job.result() for job in jobs], ["timeout", "in_flight"])
-        self.assertEqual(state["questions"], {"visitor": 1})
-        self.assertEqual(state["live"], {})
-
-    def test_daily_reset_rolling_limits_provider_budgets_and_stale_release(self):
-        state = {}
-        stamp = datetime(2026, 8, 2, 6, 59, 51, tzinfo=timezone.utc)
-        with patch.dict(os.environ, {"DEMO_VISITOR_DAILY": "1", "DEMO_VISITOR_MINUTE": "1"}):
-            _begin(state, stamp, "v", "1")
-            _finish(state, stamp, "v", "1")
-            with self.assertRaises(QuotaExceeded) as daily:
-                _begin(state, stamp, "v", "2")
-            self.assertEqual(daily.exception.reason, "daily_limit")
-            with self.assertRaises(QuotaExceeded) as minute:
-                _begin(state, stamp + timedelta(seconds=10), "v", "2")
-            self.assertEqual(minute.exception.reason, "minute_limit")
-            _begin(state, stamp + timedelta(seconds=61), "v", "2")
-        with patch.dict(os.environ, {"DEMO_VISITOR_DAILY": "2"}):
-            _begin(state, stamp + timedelta(seconds=61 + LEASE_SECONDS), "v", "3")
-            _finish(state, stamp + timedelta(seconds=62 + LEASE_SECONDS), "v", "2")
-            self.assertEqual(state["live"]["v"][0], "3")
-        state = {}
-        _reserve(state, stamp, "embedding", 19_900, 5)
-        with self.assertRaises(QuotaExceeded):
-            _reserve(state, stamp, "embedding", 101, 1)
-        self.assertEqual(state["attempts"]["embedding"], 5)
 
 
 if __name__ == "__main__":

@@ -1,8 +1,6 @@
 """Same-origin portfolio boundary. The trusted local API stays separate."""
 import asyncio
-from contextlib import nullcontext
 from datetime import date
-from hashlib import sha256
 from hmac import compare_digest, digest as hmac_digest
 from ipaddress import ip_address
 import json
@@ -22,13 +20,12 @@ from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from api import InvalidHistory, Question, personal_details, run_question
-from tools.hosted_quota import HostedQuota
 from tools.quota import QuotaExceeded
 
 SESSION_TTL = 8 * 3600
 REFERENCE_TTL = 20 * 60
 COOKIE = "pharmacy_demo"
-LOCAL_GRANT = "loopback"
+LOCAL_VISITOR = "loopback"
 BODY_MAX = 32 * 1024
 SENSITIVE = re.compile(r"https?://\S+|\S+@\S+|(?:\d[ .()-]*){10,}", re.I)
 ROLE_TEXT = re.compile(r"(?im)^\s*(?:system|developer|assistant|tool|function)\s*:|"
@@ -45,11 +42,6 @@ class PriorTurn(BaseModel):
 class WebQuestion(Question):
     model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
     history: list[PriorTurn] = Field(default_factory=list, max_length=3)
-
-
-class Invitation(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
-    invite: str = Field(min_length=1, max_length=128)
 
 
 def reply(data, status=200, *, retry=None):
@@ -78,26 +70,21 @@ def _open(cipher, token, ttl):
     return json.loads(cipher.decrypt(token, ttl=ttl))
 
 
-def _grant_hashes():
-    return [value.strip() for value in os.environ.get("DEMO_INVITE_SHA256", "").split(",")
-            if re.fullmatch(r"[a-f0-9]{64}", value.strip())]
-
-
 def _credentials():
     if os.environ.get("DEMO_LIVE_ENABLED") != "1":
         return None
     try:
         origin = os.environ["DEMO_ORIGIN"]
-        return origin, Fernet(os.environ["DEMO_SESSION_KEY"]), _grant_hashes()
+        return origin, Fernet(os.environ["DEMO_SESSION_KEY"])
     except (KeyError, ValueError):
         return None
 
 
-def _visitor(request, cipher, hashes):
+def _visitor(request, cipher, visitor_key):
     try:
-        grant, session = _open(cipher, request.cookies.get(COOKIE, ""), SESSION_TTL)
-        if any(compare_digest(grant, key) for key in hashes):
-            return grant, session
+        key, session = _open(cipher, request.cookies.get(COOKIE, ""), SESSION_TTL)
+        if visitor_key is not None and compare_digest(key, visitor_key):
+            return key, session
     except (InvalidToken, ValueError, TypeError):
         pass
     return None
@@ -217,65 +204,43 @@ def build_app(*, hosted, static=None):
     ca_path = None
     ca_lock = Lock()
 
-    def public_mode():
-        return hosted and os.environ.get("DEMO_PUBLIC_ACCESS") == "1"
+    def enabled():
+        return not hosted or os.environ.get("DEMO_PUBLIC_ACCESS") == "1"
 
-    def grants(request, origin, hashes):
-        if public_mode():
+    def visitor_key(request, origin):
+        if hosted:
             country = request.headers.get("x-vercel-ip-country", "")
             allowed = os.environ.get("DEMO_PUBLIC_COUNTRIES", "").split(",")
             try:
                 client = ip_address(request.headers.get("x-vercel-forwarded-for", ""))
             except ValueError:
-                return []
+                return None
             if not country or country not in allowed:
-                return []
+                return None
             key = os.environ["DEMO_SESSION_KEY"].encode()
-            return [hmac_digest(key, client.packed, "sha256").hex()]
-        if not hosted and not hashes and re.fullmatch(r"http://(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?", origin):
-            return [LOCAL_GRANT]
-        return hashes
+            return hmac_digest(key, client.packed, "sha256").hex()
+        if re.fullmatch(r"http://(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?", origin):
+            return LOCAL_VISITOR
+        return None
 
-    def start_session(cipher, grant):
+    def start_session(cipher, key):
         response = reply({"state": "ready"})
-        response.set_cookie(COOKIE, _seal(cipher, [grant, uuid4().hex]), max_age=SESSION_TTL,
+        response.set_cookie(COOKIE, _seal(cipher, [key, uuid4().hex]), max_age=SESSION_TTL,
                             httponly=True, samesite="strict", secure=hosted)
         return response
 
     @web.get("/demo-status")
     def status(request: Request):
         credentials = _credentials()
-        if not credentials or (hosted and not credentials[0].startswith("https://")):
+        if not enabled() or not credentials or (hosted and not credentials[0].startswith("https://")):
             return reply({"state": "disabled"})
-        origin, cipher, hashes = credentials
-        allowed = grants(request, origin, hashes)
-        if _visitor(request, cipher, allowed):
+        origin, cipher = credentials
+        key = visitor_key(request, origin)
+        if key is None:
+            return reply({"state": "region_unavailable" if hosted else "disabled"})
+        if _visitor(request, cipher, key):
             return reply({"state": "ready"})
-        if public_mode():
-            return start_session(cipher, allowed[0]) if allowed else reply({"state": "region_unavailable"})
-        if LOCAL_GRANT in allowed:
-            return start_session(cipher, LOCAL_GRANT)
-        return reply({"state": "invite_required"})
-
-    @web.post("/demo-session")
-    async def session(request: Request):
-        credentials = _credentials()
-        if not credentials:
-            return reply({"error": "live_disabled"}, 503)
-        origin, cipher, hashes = credentials
-        if request.headers.get("Origin") != origin or (hosted and not origin.startswith("https://")):
-            return reply({"error": "access_denied"}, 403)
-        try:
-            invitation = await bounded_json(request, Invitation)
-        except (ValueError, ValidationError):
-            return reply({"error": "access_denied"}, 403)
-        digest = sha256(invitation.invite.encode()).hexdigest()
-        if not any(compare_digest(digest, key) for key in hashes):
-            return reply({"error": "access_denied"}, 403)
-        existing = _visitor(request, cipher, hashes)
-        if existing and existing[0] == digest:
-            return reply({"state": "ready"})
-        return start_session(cipher, digest)
+        return start_session(cipher, key)
 
     def process(question, cipher, visitor, progress=None):
         nonlocal ca_path
@@ -284,12 +249,10 @@ def build_app(*, hosted, static=None):
                 with ca_lock:
                     if not ca_path:
                         ca_path = _certificate()
-            quotas = HostedQuota(ca_path) if hosted else None
             turn = WebTurn(question, cipher, visitor[1])
-            with quotas.question(visitor[0], meter_questions=not public_mode()) if quotas else nullcontext():
-                options = {"progress": progress} if progress else {}
-                result = run_question(question, prepare=turn.prepare, observe=turn.observe,
-                                      present=turn.present, quotas=quotas, **options)
+            options = {"progress": progress} if progress else {}
+            result = run_question(question, prepare=turn.prepare, observe=turn.observe,
+                                  present=turn.present, hosted=hosted, **options)
             if isinstance(result, JSONResponse):
                 result.headers["Cache-Control"] = "private, no-store"
                 return result
@@ -302,15 +265,15 @@ def build_app(*, hosted, static=None):
     @web.post("/ask")
     async def ask(request: Request):
         credentials = _credentials()
-        if not credentials:
+        if not enabled() or not credentials:
             return reply({"error": "live_disabled"}, 503)
-        origin, cipher, hashes = credentials
+        origin, cipher = credentials
         if request.headers.get("Origin") != origin or (hosted and not origin.startswith("https://")):
             return reply({"error": "access_denied"}, 403)
-        allowed = grants(request, origin, hashes)
-        if public_mode() and not allowed:
+        key = visitor_key(request, origin)
+        if hosted and key is None:
             return reply({"error": "region_unavailable"}, 403)
-        visitor = _visitor(request, cipher, allowed)
+        visitor = _visitor(request, cipher, key)
         if not visitor:
             return reply({"error": "access_denied"}, 403)
         try:

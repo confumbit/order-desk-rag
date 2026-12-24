@@ -13,7 +13,7 @@ RUNTIME = (
     "retrieval/__init__.py", "retrieval/database.py", "retrieval/lexical.py", "retrieval/medicine.py",
     "retrieval/query.py", "retrieval/search.py", "retrieval/snapshot.py",
     "retrieval/requirements.txt", "retrieval/live-requirements.txt",
-    "tools/__init__.py", "tools/conversations.py", "tools/gemini.py", "tools/hosted_quota.py",
+    "tools/__init__.py", "tools/conversations.py", "tools/gemini.py",
     "tools/quota.py", "tools/sql.py", "tools/requirements.txt", "tools/web-requirements.txt",
 )
 PATH_TOOLS = {

@@ -1,12 +1,11 @@
 import { createRoot } from 'react-dom/client';
 import { useEffect, useRef, useState } from 'react';
-import type { FormEvent } from 'react';
 import { Architecture } from './Architecture';
 import type { Path } from './Architecture';
 import { Evidence, EvidencePane } from './Evidence';
 import type { SelectedEvidence } from './Evidence';
 import { examples } from './examples';
-import { ask, availability, DemoError, unlock } from './client';
+import { ask, availability, DemoError } from './client';
 import type { Availability, Exchange } from './client';
 import './style.css';
 
@@ -28,7 +27,7 @@ function message(error: DemoError) {
     case 'in_flight':
       return 'A question is already running. Wait for it to finish before retrying.';
     case 'access_denied':
-      return 'Live access requires a valid invitation.';
+      return 'Live access could not be verified. Reload the page and try again.';
     case 'session_refreshed':
       return 'Your session was refreshed. Send your question again.';
     case 'live_disabled':
@@ -59,8 +58,6 @@ function App() {
   const [elapsed, setElapsed] = useState(0);
   const [failure, setFailure] = useState<DemoError>();
   const [retryAt, setRetryAt] = useState(0);
-  const [invite, setInvite] = useState('');
-  const [unlocking, setUnlocking] = useState(false);
   const [path, setPath] = useState<Path>('combined');
   const activeRequest = useRef<AbortController | null>(null);
   const nextId = useRef(1);
@@ -158,16 +155,8 @@ function App() {
     void send(example);
   }
 
-  async function grant(event: FormEvent) {
-    event.preventDefault();
-    setUnlocking(true); setFailure(undefined);
-    try { await unlock(invite); setInvite(''); setState('ready'); }
-    catch (error) { setFailure(error instanceof DemoError ? error : new DemoError('assistant_unavailable')); }
-    finally { setUnlocking(false); }
-  }
-
   const status = {
-    checking: 'Checking live access', ready: 'Live questions available', invite_required: 'Live access by invitation',
+    checking: 'Checking live access', ready: 'Live questions available',
     disabled: 'Live questions paused', offline: 'Live API offline',
     region_unavailable: 'Live questions unavailable in your region',
   }[state];
@@ -236,11 +225,6 @@ function App() {
         </form>
         <p className="disclaimer" id="disclaimer">Demo for adults in eligible regions. Free API limits may delay answers. Avoid personal or medical details.</p>
         {pending !== null && <p className="pending" role="status">{progress || 'Waiting for an answer…'} <span aria-hidden="true">{Math.floor((elapsed - pending) / 1000)} s</span></p>}
-        {state === 'invite_required' && <form className="invite" onSubmit={grant}>
-          <label htmlFor="invite">Invitation code</label>
-          <input id="invite" type="password" autoComplete="off" maxLength={128} value={invite} onChange={event => setInvite(event.target.value)}/>
-          <button className="button secondary" disabled={!invite || unlocking}>Unlock live access</button>
-        </form>}
         {failure && <p className="failure" role="alert">{message(failure)} {retryAt > elapsed && <span>{Math.ceil((retryAt - elapsed) / 1000)} s remaining.</span>} <a href="#examples">Explore saved examples</a></p>}
         <div className="chat-transcript" aria-label="Live conversation" tabIndex={0} ref={transcript}>
           {!thread.turns.length && !thread.incomplete && pending === null && !failure &&

@@ -74,16 +74,15 @@ class ApiTests(unittest.TestCase):
 
     def test_hosted_generation_model_selection(self):
         request = api.Question(question="Sales?")
-        quotas = object()
         self.model.turn.return_value = say("CLARIFY: Which metric?")
         with patch.dict(os.environ, {"DEMO_GENERATION_MODEL": "gemini-3.6-flash"}):
-            answer = api.run_question(request, quotas=quotas)
+            answer = api.run_question(request, hosted=True)
         self.assertEqual(answer["answer"], "Which metric?")
         self.assertEqual(self.model.model, "gemini-3.6-flash")
-        self.assertIs(self.model.quotas, quotas)
+        self.assertIsNone(self.model.quotas)
         with patch.dict(os.environ, {"DEMO_GENERATION_MODEL": "unconfigured-model"}), \
                 patch("api.connect") as connect:
-            self.assertEqual(api.run_question(request, quotas=quotas).status_code, 503)
+            self.assertEqual(api.run_question(request, hosted=True).status_code, 503)
         connect.assert_not_called()
 
     def test_no_tools_clarification_and_unsupported(self):

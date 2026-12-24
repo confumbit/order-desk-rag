@@ -80,10 +80,10 @@ textarea::placeholder { color: var(--muted); }
 .secondary:hover:not(:disabled), .examples summary:hover { background: var(--subtle); }
 .availability-link, .pending, .failure { font-size: .85rem; }
 .chat-pane > .pending, .chat-pane > .failure { padding: 0 .8rem .55rem; }
-.invite, .thread-picker, .path-picker { display: flex; gap: .55rem; align-items: center; flex-wrap: wrap; font-size: .85rem; }
-.invite, .thread-picker { margin: .55rem .75rem; }
+.thread-picker, .path-picker { display: flex; gap: .55rem; align-items: center; flex-wrap: wrap; font-size: .85rem; }
+.thread-picker { margin: .55rem .75rem; }
 .path-picker { margin: .7rem 0; }
-.invite input, select { border: 1px solid var(--line); background: var(--paper); padding: .3rem .5rem; border-radius: .3rem; max-width: 100%; }
+select { border: 1px solid var(--line); background: var(--paper); padding: .3rem .5rem; border-radius: .3rem; max-width: 100%; }
 
 .evidence-header { display: flex; align-items: center; justify-content: space-between; gap: .5rem; padding: .65rem .8rem; border-bottom: 1px solid var(--line); }
 .evidence-header h2 { font-size: 1rem; }

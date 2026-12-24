@@ -10,7 +10,7 @@ export type Answer = {
   sql?: SqlEvidence; example_token?: string | null; outcome?: 'answered' | 'clarify' | 'unsupported' | 'incomplete';
 };
 export type Exchange = { question: string; result: Answer };
-export type Availability = 'ready' | 'invite_required' | 'disabled' | 'offline' | 'region_unavailable';
+export type Availability = 'ready' | 'disabled' | 'offline' | 'region_unavailable';
 
 export class DemoError extends Error {
   constructor(public reason: string, public retryAfter?: number) { super(reason); }
@@ -27,11 +27,6 @@ async function json<T>(response: Response): Promise<T> {
 export async function availability(): Promise<Availability> {
   const response = await fetch('/demo-status', { cache: 'no-store', signal: AbortSignal.timeout(5000) });
   return (await json<{state: Availability}>(response)).state;
-}
-export async function unlock(invite: string) {
-  await json(await fetch('/demo-session', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ invite }),
-  }));
 }
 const progressText: Record<string, string> = {
   routing: 'Understanding your question…',

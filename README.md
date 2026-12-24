@@ -82,6 +82,6 @@ The [Vercel demo](https://order-desk-rag.vercel.app/) runs against PostgreSQL on
 
 [Conversational memory](web_entry.py) uses expiring, session-bound references to reopen evidence. The server checks access, dates and the approved data version. [Passage hashes](retrieval/snapshot.py) verify reviewed text, and the web API redacts sensitive fields and hides internal message IDs.
 
-[Shared quotas](tools/hosted_quota.py) coordinate provider budgets across instances. [Backend tests](tools/test_web_demo.py) cover forged references, scope changes and quota failures. [Browser tests](web/tests/demo.spec.ts) exercise the interface with mocked API responses.
+The public demo relies on provider limits and handles temporary failures with model fallback. [Backend tests](tools/test_web_demo.py) cover forged references, scope changes and quota failures. [Browser tests](web/tests/demo.spec.ts) exercise the interface with mocked API responses.
 
 [Run the local UI](docs/operations.md#local-preview) · [Python demo and offline tests](docs/operations.md#offline-demo-and-tests) · [Live API setup](docs/operations.md#local-question-api) · [Deployment guide](docs/operations.md#release-to-vercel-hobby)

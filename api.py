@@ -197,7 +197,7 @@ def ask(request: Question):
 GeminiEngine = Gemini
 
 
-def run_question(request, *, prepare=None, observe=None, present=None, quotas=None, progress=None):
+def run_question(request, *, prepare=None, observe=None, present=None, hosted=False, progress=None):
     if request.start and request.end and request.start > request.end:
         return JSONResponse({"error": "invalid_dates"}, status_code=422)
     if personal_details(request.question):
@@ -209,13 +209,13 @@ def run_question(request, *, prepare=None, observe=None, present=None, quotas=No
         model = Gemini()
         if progress is not None:
             model.progress = progress
-        if quotas is not None:
+        if hosted:
             selected_model = setting("DEMO_GENERATION_MODEL")
             if selected_model:
                 if selected_model not in HOSTED_GENERATION_MODELS:
                     return JSONResponse({"error": "assistant_unavailable"}, status_code=503)
                 model.model = selected_model
-            model.quotas = quotas
+            model.quotas = None  # Hosted requests rely on Gemini’s provider limits.
         with connect() as db, connect("analytics") as analytics:
             index = SearchIndex.load(db)
             if index.version != approved:

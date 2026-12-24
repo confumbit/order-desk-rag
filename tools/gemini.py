@@ -264,6 +264,10 @@ class Gemini:
             return self._attempt(method, payload, api_key())
         options = {"on_claim": on_claim} if on_claim else {}
         key = api_key()
+        # The hosted demo prefers the separately approved secondary connection.
+        alternate = configured_key("GAI_API_KEY_PREVIOUS") if self.quotas is None else None
+        if alternate and alternate != key:
+            key, alternate = alternate, key
         fallback = RERANK_MODEL if model != RERANK_MODEL else MODEL
         transient = 0
         last_error = None
@@ -283,7 +287,7 @@ class Gemini:
                 transient += 1
                 last_error = exc
         if transient == 2 and os.environ.get("GEMINI_TRANSIENT_BACKUP_ENABLED") == "1":
-            backup = configured_key("GAI_API_KEY_PREVIOUS")
+            backup = alternate or configured_key("GAI_API_KEY_PREVIOUS")
             if backup and backup != key:
                 self._notify("switching_connection")
                 return self._attempt(method, payload, backup, **options)
@@ -293,7 +297,7 @@ class Gemini:
 
     def _attempt(self, method, payload, key, *, on_claim=None):
         remaining = self.deadline - monotonic()
-        if remaining <= 0 or self.calls >= 5:
+        if remaining <= 0 or (self.quotas is not None and self.calls >= 5):
             raise quota.QuotaExceeded("Question budget exhausted", reason="assistant_timeout")
         body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode()
         # Local estimate includes request framing. Embeddings use a UTF-8 byte bound.
@@ -302,12 +306,13 @@ class Gemini:
         started = monotonic()
         model_id = method.partition(":")[0]
         bucket = "generation" if model_id == RERANK_MODEL else model_id
-        self.quotas.reserve(estimate, embedding=embedding, evaluation=self.evaluation,
-                      units=len(payload["requests"]) if method.endswith(":batchEmbedContents") else 1,
-                      model=bucket, evaluation_run=self.evaluation_run)
-        waited = monotonic() - started
-        self.wait_seconds += waited
-        self.deadline += waited
+        if self.quotas is not None:
+            self.quotas.reserve(estimate, embedding=embedding, evaluation=self.evaluation,
+                          units=len(payload["requests"]) if method.endswith(":batchEmbedContents") else 1,
+                          model=bucket, evaluation_run=self.evaluation_run)
+            waited = monotonic() - started
+            self.wait_seconds += waited
+            self.deadline += waited
         self.calls += 1
         conn = http.client.HTTPSConnection("generativelanguage.googleapis.com", timeout=min(20, remaining))
         try:
@@ -334,10 +339,11 @@ class Gemini:
                 seconds = (max(60, int(retry)) if retry and retry.isascii()
                            and retry.isdecimal() and len(retry) <= 6 else None)
                 scoped = not embedding and _model_quota(raw, model_id)
-                if scoped:
-                    self.quotas.cooldown(seconds or 60, model=bucket)
-                else:
-                    self.quotas.cooldown(seconds) if seconds else self.quotas.cooldown()
+                if self.quotas is not None:
+                    if scoped:
+                        self.quotas.cooldown(seconds or 60, model=bucket)
+                    else:
+                        self.quotas.cooldown(seconds) if seconds else self.quotas.cooldown()
                 raise quota.QuotaExceeded("Provider rate limit", reason="provider_limit",
                                           retry_after=seconds, model_scoped=scoped)
             if status in (500, 502, 503, 504):
@@ -390,7 +396,7 @@ class Gemini:
 
     def rerank(self, question, chats):
         """Return scores in input order and the recommended evidence depth in one call."""
-        if self.calls >= 4 or self.deadline - monotonic() < 30:
+        if self.quotas is not None and (self.calls >= 4 or self.deadline - monotonic() < 30):
             return None
         text = json.dumps(dict(question=question, conversations=chats), ensure_ascii=False)
         if len(text.encode()) > 64_000:

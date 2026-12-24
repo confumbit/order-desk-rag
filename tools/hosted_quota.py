@@ -1,6 +1,5 @@
 """Shared demo reservations. The dedicated login can access only one quota row."""
 from contextlib import contextmanager
-from datetime import datetime, timedelta
 import os
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -24,42 +23,26 @@ def _rollover(state, stamp):
     now = stamp.timestamp()
     day = stamp.astimezone(PACIFIC).date().isoformat()
     if state.get("day") != day:
-        state.update(day=day, questions={}, attempts={})
+        state.update(day=day, attempts={})
     live = state.setdefault("live", {})
     for visitor, (_, expiry) in list(live.items()):
         if expiry <= now:
             del live[visitor]
     # Keep the last minute across midnight while resetting Pacific-day totals.
-    for key in ("question_minute", "provider_minute"):
-        for subject, events in list(state.setdefault(key, {}).items()):
-            recent = [event for event in events if event[0] > now - 60]
-            if recent:
-                state[key][subject] = recent
-            else:
-                del state[key][subject]
+    minute = state.setdefault("provider_minute", {})
+    for model, events in list(minute.items()):
+        recent = [event for event in events if event[0] > now - 60]
+        if recent:
+            minute[model] = recent
+        else:
+            del minute[model]
     return now
 
 
-def _begin(state, stamp, visitor, lease, *, meter_questions=True):
+def _begin(state, stamp, visitor, lease):
     now = _rollover(state, stamp)
     if visitor in state["live"] or len(state["live"]) >= _ceiling("DEMO_CONCURRENCY", 4):
         raise QuotaExceeded("Live request active", reason="in_flight")
-    if not meter_questions:
-        state["live"][visitor] = [lease, now + LEASE_SECONDS]
-        return
-    counts = state["questions"]
-    local = stamp.astimezone(PACIFIC)
-    midnight = datetime.combine(local.date() + timedelta(days=1), datetime.min.time(), PACIFIC)
-    if (sum(counts.values()) >= _ceiling("DEMO_GLOBAL_DAILY", 100)
-            or counts.get(visitor, 0) >= _ceiling("DEMO_VISITOR_DAILY", 10)):
-        raise QuotaExceeded("Daily demo allowance", reason="daily_limit",
-                            retry_after=max(1, int(midnight.timestamp() - now) + 1))
-    recent = state["question_minute"].setdefault(visitor, [])
-    if len(recent) >= _ceiling("DEMO_VISITOR_MINUTE", 3):
-        raise QuotaExceeded("Rolling demo allowance", reason="minute_limit",
-                            retry_after=max(1, int(recent[0][0] + 60 - now) + 1))
-    counts[visitor] = counts.get(visitor, 0) + 1
-    recent.append([now])
     state["live"][visitor] = [lease, now + LEASE_SECONDS]
 
 
@@ -114,10 +97,10 @@ class HostedQuota:
             db.execute("UPDATE demo_limits.state SET state = %s WHERE singleton", (Jsonb(state),))
 
     @contextmanager
-    def question(self, visitor, *, meter_questions=True):
+    def question(self, visitor):
         lease = uuid4().hex
         with self._lock() as (state, stamp):
-            _begin(state, stamp, visitor, lease, meter_questions=meter_questions)
+            _begin(state, stamp, visitor, lease)
         try:
             yield
         finally:
