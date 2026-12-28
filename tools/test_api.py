@@ -1,5 +1,6 @@
 """Offline endpoint tests. All model and database access is mocked."""
 
+import json
 import os
 from datetime import date
 import unittest
@@ -172,6 +173,35 @@ class ApiTests(unittest.TestCase):
         self.assertEqual([c["ref"] for c in result["citations"]], [1, 2])
         result = self.ask(lookup, say("Several examples [1, 999].")).json()
         self.assertIn("Invalid citation.", result["limitations"])
+
+    def test_hosted_diagnostics_distinguish_abstentions_without_text(self):
+        query = "SELECT sum(qty) AS secret_alias FROM sales WHERE item_name = 'secret_product'"
+        for rows, claims, reason in [
+            ([], [], "empty_sql"),
+            ([[987654]], [], "no_claims"),
+            ([[987654]], [dict(text="secret system prompt", sql=True, refs=[])], "claims_rejected"),
+            ([[987654]], [dict(text="secret_answer", sql=False, refs=[])], "SQL citation mismatch."),
+            ([[987654]], [dict(text="secret_answer", sql=True, refs=[])], None),
+        ]:
+            model = api.GeminiEngine()
+            model._plan = lambda request: dict(route="sql", medicines=[])
+            model._structured = MagicMock(side_effect=[dict(query=query), dict(claims=claims)])
+            with self.subTest(reason=reason), patch("api.Gemini", return_value=model), \
+                    patch("tools.execute_sql", return_value=dict(columns=["secret_alias"], rows=rows)), \
+                    patch("builtins.print") as output:
+                result = api.run_question(api.Question(question="secret_question"), hosted=True,
+                                          observe=lambda *args: None, progress=lambda event: None)
+                output.assert_called_once()
+                raw = output.call_args.args[0]
+                trace = json.loads(raw)
+                self.assertNotIn("secret", raw)
+                self.assertNotIn("987654", raw)
+                self.assertEqual(trace.get("reason"), reason)
+                self.assertEqual(trace["steps"][0]["rows"], len(rows))
+                self.assertEqual(trace["steps"][0]["filters"], ["item_name"])
+                self.assertEqual(trace["outcome"], result["outcome"])
+                if reason == "claims_rejected":
+                    self.assertEqual(trace["rejected"], {"internal_text": 1})
 
     def test_missing_evidence_and_invalid_citations(self):
         sql = call("execute_sql", query="SELECT 7")

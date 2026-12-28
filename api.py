@@ -16,6 +16,7 @@ from retrieval.search import SearchIndex
 from tools import ToolContext, dispatch
 from tools.gemini import Gemini, HOSTED_GENERATION_MODELS, TemporaryProviderError
 from tools.quota import QuotaExceeded
+from tools.sql import query_shape
 
 logger = logging.getLogger(__name__)
 
@@ -83,7 +84,7 @@ def _check_citations(text, references, sql_used, *, partial=False):
     return text, refs, problem
 
 
-def answer(request, context, model, *, recent=(), prior_examples=(), observe=None):
+def answer(request, context, model, *, recent=(), prior_examples=(), observe=None, trace=None):
     if context.index and hasattr(model, "medicine"):
         model.medicine = context.index.medicine
     question = request.question
@@ -97,6 +98,8 @@ def answer(request, context, model, *, recent=(), prior_examples=(), observe=Non
     sql_terms = set()
 
     def response(text, citations=(), *, outcome="incomplete"):
+        if trace is not None:
+            trace["outcome"] = outcome
         result = dict(answer=text, citations=list(citations), scope=_public_scope(scope),
                       limitations=warnings, tools=calls)
         if observe is not None:
@@ -124,9 +127,13 @@ def answer(request, context, model, *, recent=(), prior_examples=(), observe=Non
                     return response(reply_text.strip(), outcome=label.lower())
                 return response("Please specify a sales metric or a question about the conversations.")
             if text == "NO_EVIDENCE":
+                if trace is not None:
+                    trace["reason"] = "claims_rejected" if trace.get("claims") else "no_claims"
                 return response("No supporting evidence was found in the reviewed scope.")
             text, refs, problem = _check_citations(text, references, sql_used)
             if problem:
+                if trace is not None:
+                    trace["reason"] = problem
                 warnings.append(problem)
                 return response("I couldn't verify the answer's citations. Try asking for one figure or a specific example.")
             return response(text, [dict(ref=i, **references[i - 1]) for i in refs], outcome="answered")
@@ -163,8 +170,24 @@ def answer(request, context, model, *, recent=(), prior_examples=(), observe=Non
             return response("I stopped a repeated request. Please narrow the question.")
         seen.add(key)
         calls.append(name)
+        if trace is not None:
+            step = dict(tool=name if name in ("execute_sql", "retrieve_conversations") else "unknown",
+                        start=str(context.start), end=str(context.end))
+            trace["steps"].append(step)
+            if name == "execute_sql":
+                step.update(query_shape(args.get("query")))
         started = monotonic()
         result = dispatch(context, name, args, sql_terms=sql_terms, expansions=expansions)
+        if trace is not None:
+            step.update(ms=round((monotonic() - started) * 1000), truncated=bool(result.get("truncated")))
+            if "error" in result:
+                trace["reason"] = result["error"]
+            elif name == "execute_sql":
+                step["rows"] = len(result["rows"])
+                step["all_null"] = bool(result["rows"]) and all(
+                    value is None for row in result["rows"] for value in row)
+            else:
+                step["examples"] = len(result.get("examples", []))
         if observe is not None:
             observe(name, result, monotonic() - started, bool(args.get("conversation_ids")))
         if "error" in result:
@@ -188,6 +211,8 @@ def answer(request, context, model, *, recent=(), prior_examples=(), observe=Non
         if result.get("truncated"):
             warnings.append("The SQL result was truncated.")
         if not sql_used and not references and (result.get("examples") == [] or result.get("rows") == []):
+            if trace is not None:
+                trace["reason"] = "empty_sql" if name == "execute_sql" else "empty_search"
             return response("No supporting evidence was found in the reviewed scope.")
         sql_used |= name == "execute_sql" and bool(result.get("rows"))
         reply = dict(name=name, response=_evidence(result, references, aliases))
@@ -212,6 +237,25 @@ GeminiEngine = Gemini
 
 
 def run_question(request, *, prepare=None, observe=None, present=None, hosted=False, progress=None):
+    trace = dict(event="demo_question", attempts=[], steps=[]) if hosted else None
+    started = monotonic()
+    result = None
+    try:
+        result = _run_question(request, prepare, observe, present, hosted, progress, trace)
+        return result
+    finally:
+        if trace is not None:
+            try:
+                if isinstance(result, JSONResponse):
+                    trace.update(status=result.status_code, outcome="error", reason=json.loads(result.body)["error"])
+                trace["elapsed_ms"] = round((monotonic() - started) * 1000)
+                # One request-scoped stdout record, including HTTP 200 abstentions.
+                print(json.dumps(trace, separators=(",", ":")), flush=True)
+            except Exception:
+                logger.warning("Demo diagnostic unavailable")
+
+
+def _run_question(request, prepare, observe, present, hosted, progress, trace):
     if request.start and request.end and request.start > request.end:
         return JSONResponse({"error": "invalid_dates"}, status_code=422)
     if personal_details(request.question):
@@ -225,6 +269,7 @@ def run_question(request, *, prepare=None, observe=None, present=None, hosted=Fa
         if progress is not None:
             model.progress = progress
         if hosted:
+            model.trace = trace
             selected_model = setting("DEMO_GENERATION_MODEL")
             if selected_model:
                 if selected_model not in HOSTED_GENERATION_MODELS:
@@ -248,9 +293,11 @@ def run_question(request, *, prepare=None, observe=None, present=None, hosted=Fa
                                   start=start, end=end, search_vectors=model.search_vectors,
                                   rerank=model.rerank)
             recent, prior = prepare(context) if prepare else ((), ())
+            if trace is not None:
+                trace["history_turns"] = len(recent)
             stage = "answer"
             result = answer(Question(question=request.question, start=start, end=end), context, model,
-                            recent=recent, prior_examples=prior, observe=observe)
+                            recent=recent, prior_examples=prior, observe=observe, trace=trace)
             stage = "presentation"
             return present(result, context) if present else result
     except QuotaExceeded as exc:
@@ -260,6 +307,9 @@ def run_question(request, *, prepare=None, observe=None, present=None, hosted=Fa
     except InvalidHistory:
         return JSONResponse({"error": "invalid_history_reference"}, status_code=422)
     except Exception as exc:
+        if trace is not None:
+            trace.update(failed_stage=model.stage if stage == "answer" and isinstance(model, GeminiEngine)
+                         else stage, exception=type(exc).__name__)
         logger.error("Question failed stage=%s exception=%s",
                      model.stage if stage == "answer" and isinstance(model, GeminiEngine) else stage,
                      type(exc).__name__)

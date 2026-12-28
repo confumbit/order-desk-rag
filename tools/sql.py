@@ -269,6 +269,34 @@ def _select(query):
     return _validated_select(query)[0]
 
 
+def query_shape(query):
+    """Only allowlisted schema names and structural facts. Never emit literals or aliases."""
+    try:
+        _, tables, _, _ = _validated_select(query, assistant=True)
+        stmt = parse_sql(query)[0].stmt
+
+        def columns(node):
+            if isinstance(node, ast.ColumnRef):
+                name = getattr(node.fields[-1], "sval", None)
+                if name in _COLUMNS:
+                    yield name
+            elif isinstance(node, tuple):
+                for child in node:
+                    yield from columns(child)
+            elif isinstance(node, ast.Node):
+                for field in node:
+                    yield from columns(getattr(node, field))
+
+        return dict(tables=sorted(tables), projected=sorted(set(columns(stmt.targetList))),
+                    filters=sorted(set(columns((stmt.whereClause, stmt.havingClause)))),
+                    grouped=sorted(set(columns(stmt.groupClause))),
+                    functions=[t.val.funcname[-1].sval for t in stmt.targetList
+                               if isinstance(t.val, ast.FuncCall)],
+                    ordered=bool(stmt.sortClause), limited=bool(stmt.limitCount))
+    except Exception:
+        return {"shape": "unavailable"}
+
+
 def _scoped_report(statement, relations, *, selection=False):
     dependencies = {"sales_by_product": "sales", "requests_by_product": "medicine_mentions"}
     included = relations | {dependency for name, dependency in dependencies.items() if name in relations}

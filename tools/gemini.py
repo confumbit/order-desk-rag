@@ -253,6 +253,7 @@ class Gemini:
         self.stage = "initializing"
         self.progress = None
         self.preview = None
+        self.trace = None
 
     def _notify(self, event):
         if event in ("routing", "sql", "search", "reranking", "writing"):
@@ -301,6 +302,8 @@ class Gemini:
             backup = alternate or configured_key("GAI_API_KEY_PREVIOUS")
             if backup and backup != key:
                 self._notify("switching_connection")
+                if self.trace is not None:
+                    self.trace["connection_switched"] = True
                 return self._attempt(method, payload, backup, **options)
         if last_error is not None:
             raise last_error
@@ -330,6 +333,9 @@ class Gemini:
             self.wait_seconds += waited
             self.deadline += waited
         self.calls += 1
+        attempt = dict(stage=self.stage, model=model_id, status="interrupted")
+        if self.trace is not None:
+            self.trace["attempts"].append(attempt)
         conn = http.client.HTTPSConnection("generativelanguage.googleapis.com", timeout=min(20, remaining))
         try:
             conn.request("POST", "/v1beta/models/" + method + ("?alt=sse" if on_claim else ""), body,
@@ -340,6 +346,7 @@ class Gemini:
                 data = (_stream_result(response, on_claim, self.deadline) if on_claim
                         else json.loads(response.read()))
                 if "error" not in data:
+                    attempt["status"] = 200
                     self.tokens += data.get("usageMetadata", {}).get("totalTokenCount", 0)
                     return data
                 # A provider can return an error event after HTTP headers were sent.
@@ -348,6 +355,7 @@ class Gemini:
                 raw = json.dumps(data).encode()
             else:
                 raw = response.read()
+            attempt["status"] = status if type(status) is int else "provider_error"
             logger.error("Gemini API error status=%s model=%s stage=%s attempt=%d",
                          status, model_id, self.stage, self.calls)
             if status == 429:
@@ -356,6 +364,7 @@ class Gemini:
                 seconds = (max(60, int(retry)) if retry and retry.isascii()
                            and retry.isdecimal() and len(retry) <= 6 else None)
                 scoped = not embedding and _model_quota(raw, model_id)
+                attempt["model_scoped"] = scoped
                 if self.quotas is not None:
                     if scoped:
                         self.quotas.cooldown(seconds or 60, model=bucket)
@@ -368,9 +377,11 @@ class Gemini:
                 raise TemporaryProviderError(f"Gemini HTTP {status}")
             raise RuntimeError(f"Gemini HTTP {status}")
         except (OSError, http.client.HTTPException, json.JSONDecodeError, UnicodeDecodeError) as exc:
+            attempt["status"] = type(exc).__name__
             self._notify("provider_error")
             raise TemporaryProviderError("Temporary Gemini response failure") from exc
         finally:
+            attempt["ms"] = round((monotonic() - started) * 1000)
             conn.close()
 
     def embed(self, query):
@@ -617,6 +628,10 @@ AND (other predicates). An outcome predicate alone does not exclude follow-ups."
             self._notify("routing")
             self.plan = self._plan(request)
             route = self.plan["route"]
+            if self.trace is not None:
+                intent = self.plan.get("intent")
+                self.trace.update(route=route, rewritten="effective" in self.plan,
+                                  intent=intent if intent in ("standalone", "follow_up", "ambiguous") else "initial")
             if route in ("clarify", "unsupported"):
                 prefix = route.upper() + ":"
                 return answer(prefix + " " + self.plan["reply"].removeprefix(prefix).strip())
@@ -718,15 +733,20 @@ Do not repeat the gap in text or speculate beyond the cited exchange."""
         if queries:
             payload["definitions"] = " ".join(sql_definitions(q) for q in queries)
 
-        def render(c):
+        def render(c, rejected=None):
+            def reject(reason):
+                if rejected is not None:
+                    rejected[reason] = rejected.get(reason, 0) + 1
+                return None
+
             if not isinstance(c, dict) or not isinstance(c.get("text"), str) or type(c.get("sql")) is not bool:
-                return None
+                return reject("invalid_claim")
             if not isinstance(c.get("refs"), list) or any(type(i) is not int for i in c["refs"]):
-                return None
+                return reject("invalid_refs")
             if not isinstance(c.get("missing_detail", ""), str):
-                return None
+                return reject("invalid_detail")
             if coverage and not c["refs"]:
-                return None
+                return reject("missing_refs")
             refs = (["[SQL]"] if c["sql"] else []) + [f"[{i}]" for i in c["refs"]]
             prose = c["text"].strip()
             if c["refs"] and c.get("missing_detail"):
@@ -738,8 +758,10 @@ Do not repeat the gap in text or speculate beyond the cited exchange."""
             if refs:
                 prose = re.sub(r" *(?:"
                                + "|".join(map(re.escape, refs)) + r")", "", prose).strip()
-            if not prose or _internal_text(prose, instructions):
-                return None
+            if not prose:
+                return reject("empty_text")
+            if _internal_text(prose, instructions):
+                return reject("internal_text")
             return " ".join([prose, *dict.fromkeys(refs)])
 
         def preview(c):
@@ -751,5 +773,8 @@ Do not repeat the gap in text or speculate beyond the cited exchange."""
         result = self._structured(payload, instructions, dict(claims=dict(type="ARRAY", items=claim)),
                                   ["claims"], on_claim=preview if self.preview else None)
         lines = [coverage] if coverage else []
-        lines.extend(line for c in result["claims"] if (line := render(c)))
+        rejected = {}
+        lines.extend(line for c in result["claims"] if (line := render(c, rejected)))
+        if self.trace is not None:
+            self.trace.update(claims=len(result["claims"]), rejected=rejected, lines=len(lines))
         return answer("\n".join(lines) or "NO_EVIDENCE")
