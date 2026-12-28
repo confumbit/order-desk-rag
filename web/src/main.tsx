@@ -85,8 +85,7 @@ function App() {
   const thread = threads.find(t => t.id === current) ?? start;
 
   useEffect(() => {
-    const latest = transcript.current?.querySelector<HTMLElement>('.live-turn:last-child');
-    if (latest && transcript.current) transcript.current.scrollTop = latest.offsetTop;
+    if (transcript.current) transcript.current.scrollTop = 0;
   }, [thread.turns, thread.incomplete, !!preview]);
 
   useEffect(() => {
@@ -248,15 +247,15 @@ function App() {
         <div className="chat-transcript" aria-label="Live conversation" tabIndex={0} ref={transcript}>
           {!thread.turns.length && !thread.incomplete && pending === null && !failure &&
             <p className="empty-chat">Ask a question to see the answer and its citations here.</p>}
-          {[...thread.turns, ...(thread.incomplete ? [thread.incomplete] : [])].map((turn, i) => <article className="live-turn" key={turn.question + i}>
-            <h3>{turn.question}</h3><Evidence result={turn.result}
-              onReference={(reference, origin) => setEvidence({result: turn.result, reference, origin})}/>
-            {turn.result.outcome === 'incomplete' && <p className="availability-link">Try a narrower question or <a href="#examples">explore saved examples</a>.</p>}
-          </article>)}
           {pending !== null && preview && <article className="live-turn" aria-label="Answer in progress">
             <h3>{thread.draft.trim()}</h3>
             <div className="answer-text">{preview}</div>
           </article>}
+          {[...thread.turns, ...(thread.incomplete ? [thread.incomplete] : [])].reverse().map((turn, i) => <article className="live-turn" key={turn.question + (thread.turns.length - i)}>
+            <h3>{turn.question}</h3><Evidence result={turn.result}
+              onReference={(reference, origin) => setEvidence({result: turn.result, reference, origin})}/>
+            {turn.result.outcome === 'incomplete' && <p className="availability-link">Try a narrower question or <a href="#examples">explore saved examples</a>.</p>}
+          </article>)}
         </div>
         </div>
         <EvidencePane selection={evidence} close={() => {

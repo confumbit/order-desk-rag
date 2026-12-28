@@ -102,7 +102,7 @@ test('memory eviction, explicit reset, repeated citations, and an independent ex
     await expect(page.getByRole('heading', {name: 'Question ' + i})).toBeVisible();
   }
   expect(requests[4].history.map(turn => turn.question)).toEqual(['Question 2', 'Question 3', 'Question 4']);
-  const current = page.locator('.live-turn').last();
+  const current = page.locator('.live-turn').first();
   await expect(page.locator('.live-turn')).toHaveCount(5);
   const pane = page.getByRole('complementary', {name: 'Source evidence'});
   await expect(current.getByRole('button', {name: 'View message 1'})).toHaveCount(2);
@@ -200,7 +200,7 @@ test('carry resolved choices through eviction while displaying the buyer’s wor
   for (const [index, [question]] of script.entries()) {
     await composer.fill(question);
     await composer.press('Enter');
-    await expect(page.locator('.live-turn h3').last()).toHaveText(question);
+    await expect(page.locator('.live-turn h3')).toHaveText(script.slice(0, index + 1).reverse().map(row => row[0]));
     expect(histories[index]).toEqual(script.slice(Math.max(0, index - 3), index).map(row => row[1]));
   }
 });
@@ -319,7 +319,7 @@ test('quota, outages, evidence shapes, and reset during a pending request', asyn
   for (const shape of shapes) {
     await page.route('**/ask', route => route.fulfill({json: answer(shape)}), {times: 1});
     await send('Test ' + shape.answer);
-    await expect(page.locator('.live-turn').last().locator('.answer-text')).toContainText(shape.answer!.split(' [')[0]);
+    await expect(page.locator('.live-turn').first().locator('.answer-text')).toContainText(shape.answer!.split(' [')[0]);
   }
   let release!: () => void;
   const delay = new Promise<void>(resolve => { release = resolve; });
