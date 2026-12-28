@@ -18,7 +18,7 @@ class GeminiTests(unittest.TestCase):
                 self.assertIn("clarification", generate.call_args.args[3])
 
     def test_router_gets_scoped_metadata_before_any_lookup(self):
-        from tools.sql import routing_schema, sql_description
+        from tools.sql import routing_schema, sql_description, _SCHEMA
         request = dict(question="Which items are underperforming?", start="2025-03-04", end="2025-03-08")
         plan = dict(route="clarify", reply="What should we measure?", medicines=[])
         with patch.object(self.client, "_structured", return_value=plan) as generate:
@@ -29,7 +29,11 @@ class GeminiTests(unittest.TestCase):
         self.assertNotIn("schema", request)
         self.assertEqual(payload["schema"]["messages"], ["conversation_id", "sent_at", "is_from_me"])
         for relation, columns in payload["schema"].items():
-            self.assertIn(f"{relation}({', '.join(columns)})", sql_description())
+            grain, fields = _SCHEMA[relation]
+            self.assertEqual(columns, list(fields))
+            self.assertIn(f"{relation} ({grain}): ", sql_description())
+            for column in columns:
+                self.assertIn(f"{column} {fields[column]}", sql_description())
         self.assertIn("inclusive reporting bounds", rules)
         self.assertLess(rules.index("choose clarify"), rules.index("Use unsupported only"))
         self.assertNotIn("SELECT ", rules)
@@ -198,6 +202,9 @@ class GeminiTests(unittest.TestCase):
             self.assertIn("Group by item_code and item_name", gen.call_args.args[1])
             self.client._sql({"question":"Count delayed requests"})
             self.assertIn("WHERE mention_id = request_mention_id", gen.call_args.args[1])
+            self.client._sql({"question": "Kaunsi cheez sabse zyada biki?"})
+            self.assertEqual(len({call.args[1] for call in gen.call_args_list}), 1)
+            self.assertIn("'S/Re'", gen.call_args.args[1])
 
     def test_missing_alternative_is_part_of_cited_example(self):
         history = [{"parts": [{"text": '{"question":"How did customers react?"}'}]},

@@ -596,20 +596,14 @@ route, probes and verbatim medicine phrases for the effective question.
                     candidates[name] = {code: self.medicine.catalogue[code] for code in sorted(codes)}
         instructions = sql_description() + """
 Generate SQL only for the recorded facts. The separate search handles experiences,
-delays and explanations. Always require mention_id = request_mention_id for request counts.
-For named product sales use sales_by_product joined to products. Return item_code,
-canonical_name, item_unit, qty and net_sale_amount. Use matching catalogue codes as
-quoted literals instead of pattern matching names. Prefer the plain tablet when specified
-without a release modifier. Keep alternate variants separate. Do not infer sales from chat."""
-        if re.search(r"\b(top|rank|most|highest|lowest|best)\b", request["question"], re.I):
-            instructions += """
-Use the measure implied by the question. Return joint leaders for first place.
-For product sales rankings use sales alone. Group by item_code and item_name.
-Never group by products.product_name, which can be NULL across unrelated products."""
-        if re.search(r"\brequests?\b", request["question"], re.I):
-            instructions += """
-For request counts use FROM medicine_mentions WHERE mention_id = request_mention_id
-AND (other predicates). An outcome predicate alone does not exclude follow-ups."""
+delays and explanations. For request metrics from medicine_mentions always require
+WHERE mention_id = request_mention_id AND (other predicates). Count these rows with COUNT(*).
+IS NOT NULL, DISTINCT mention_id and outcome filters alone all include follow-ups.
+For a specified product's totals without line filters use sales_by_product s joined to products p.
+Return s.item_code, p.canonical_name, s.item_unit, s.qty and s.net_sale_amount.
+For sales rankings use sales directly with invoice names and units, avoiding nullable catalogue names.
+Use matching catalogue codes as quoted literals instead of pattern matching names.
+Prefer the plain tablet when specified without a release modifier. Do not infer sales from chat."""
         return self._structured(dict(request=request, catalogue=candidates, route=self.plan["route"]),
                                 instructions, dict(query=dict(type="STRING")), ["query"])["query"]
 

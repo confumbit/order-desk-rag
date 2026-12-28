@@ -4,10 +4,34 @@ from decimal import Decimal
 from unittest import TestCase
 from unittest.mock import MagicMock
 
-from tools.sql import _OUTCOME_CHECK, _scoped_report, _select, execute_sql, sql_description
+from tools.sql import (_OUTCOME_CHECK, _PROJECTIONS, _SCHEMA, _SQL_EXAMPLES, _scoped_report,
+                       _select, _validated_select, execute_sql, sql_description)
 
 
 class SqlTests(TestCase):
+    def test_dictionary_matches_scoped_projection_columns(self):
+        from pglast import parse_sql
+        self.assertEqual(set(_SCHEMA), set(_PROJECTIONS))
+        for name, projection in _PROJECTIONS.items():
+            with self.subTest(table=name):
+                sql = projection.replace("%(start)s", "NULL").replace("%(end)s", "NULL").replace("%(allowed)s", "NULL")
+                stmt = parse_sql(f"WITH {sql} SELECT 1")[0].stmt.withClause.ctes[0].ctequery
+                targets = [t.name or t.val.fields[-1].sval for t in stmt.targetList]
+                grain, fields = _SCHEMA[name]
+                self.assertEqual(targets, list(fields))
+                self.assertTrue(grain)
+                for description in fields.values():
+                    self.assertIn(description.split()[0].rstrip("?"),
+                                  {"text", "numeric", "date", "time", "timestamptz", "boolean", "bigint"})
+
+    def test_sql_examples_are_valid_independent_assistant_queries(self):
+        for example in _SQL_EXAMPLES:
+            with self.subTest(query=example):
+                self.assertIn(example, sql_description())
+                _, tables, selection, _ = _validated_select(example, assistant=True)
+                self.assertTrue(tables)
+                self.assertFalse(selection)
+
     def test_assistant_formats_only_projected_rupees_after_aggregation(self):
         db = MagicMock()
         query = """SELECT SUM(net_sale_amount) AS total,

@@ -8,13 +8,33 @@ from pglast import ast, parse_sql
 from pglast.stream import RawStream
 
 # These CTEs shadow physical tables. Model SQL may reference only their unqualified names.
-_FIELDS = {
-    "sales": "sale_date, created_time, item_code, item_name, item_unit, qty, net_sale_amount, line_type, bill_key",
-    "products": "code, canonical_name, product_name, pack_size, item_unit",
-    "messages": "conversation_id, sent_at, is_from_me",
-    "medicine_mentions": "mention_id, conversation_id, item_code, normalized_name, request_mention_id, quantity, quantity_unit, outcome, substitute_offered, requested_at",
-    "sales_by_product": "item_code, item_unit, qty, net_sale_amount",
-    "requests_by_product": "item_code, normalized_name, request_count, request_chat_count, out_of_stock_count, unanswered_count, unknown_count, substitute_offer_count",
+# The router, SQL writer and parser allowlist share these identifiers.
+_SCHEMA = {
+    "sales": ("one POS line, including repeated lines and returns", dict(
+        sale_date="date business day", created_time="time local clock",
+        item_code="text? variant key", item_name="text invoice name", item_unit="text? invoice unit",
+        qty="numeric signed units", net_sale_amount="numeric signed INR",
+        line_type="text exactly 'Sale' (qty >= 0) or 'S/Re' (return, qty < 0)",
+        bill_key="bigint shared by lines of one bill, possibly both types")),
+    "products": ("one catalogue variant per code", dict(
+        code="text unique", canonical_name="text? billing name", product_name="text? secondary name",
+        pack_size="text? pack label", item_unit="text? catalogue unit")),
+    "messages": ("one chat message, metadata only", dict(
+        conversation_id="text chat key", sent_at="timestamptz", is_from_me="boolean true for pharmacy")),
+    "medicine_mentions": ("one mention, including follow-ups and incidental references", dict(
+        mention_id="text mention key", conversation_id="text chat key", item_code="text? variant key",
+        normalized_name="text? only populated for unresolved items",
+        request_mention_id="text? original mention key, null for non-requests",
+        quantity="numeric? requested amount", quantity_unit="text? requested unit",
+        outcome="text final request status", substitute_offered="boolean offer only",
+        requested_at="timestamptz original request time for linked mentions, else evidence time")),
+    "sales_by_product": ("sales totals per non-null code and invoice unit", dict(
+        item_code="text", item_unit="text?", qty="numeric signed units", net_sale_amount="numeric net INR")),
+    "requests_by_product": ("one row per resolved code or unresolved name, counting originals only", dict(
+        item_code="text?", normalized_name="text? only for unresolved items",
+        request_count="bigint requests", request_chat_count="bigint distinct chats for this item",
+        out_of_stock_count="bigint final out_of_stock", unanswered_count="bigint final unanswered",
+        unknown_count="bigint final unknown", substitute_offer_count="bigint requests with an offer")),
 }
 
 _REQUEST_RELATIONS = {"medicine_mentions", "requests_by_product"}
@@ -22,7 +42,7 @@ _REQUEST_RELATIONS = {"medicine_mentions", "requests_by_product"}
 
 def routing_schema():
     """The router sees the same permitted columns as the SQL writer, without rows."""
-    return {name: fields.split(", ") for name, fields in _FIELDS.items()}
+    return {name: list(fields) for name, (_, fields) in _SCHEMA.items()}
 
 CHAT_DEFINITIONS = (
     "Chat examples are a sample of eligible conversations. An offer alone does not show "
@@ -56,28 +76,49 @@ def sql_definitions(query):
     return " ".join(facts)
 
 
+_SQL_EXAMPLES = (
+    "SELECT sale_date, COUNT(DISTINCT bill_key) AS bills FROM sales GROUP BY sale_date ORDER BY sale_date",
+    "SELECT item_code, item_name, COUNT(DISTINCT bill_key) AS bills FROM sales "
+    "GROUP BY item_code, item_name ORDER BY bills DESC FETCH FIRST 3 ROWS WITH TIES",
+    "SELECT quantity_unit, SUM(quantity) FROM medicine_mentions "
+    "WHERE mention_id = request_mention_id AND quantity IS NOT NULL GROUP BY quantity_unit",
+    "SELECT r.item_code, p.canonical_name, r.normalized_name, r.request_count, s.item_unit, s.qty "
+    "FROM requests_by_product r LEFT JOIN products p ON p.code = r.item_code "
+    "LEFT JOIN sales_by_product s ON s.item_code = r.item_code",
+)
+
+
 def sql_description():
     """Describe the scoped relations available to the model."""
-    tables = [f"{name}({fields})" for name, fields in _FIELDS.items()]
-    rules = """Use one PostgreSQL SELECT over the listed relations in the supplied India date range.
+    tables = [f"{name} ({grain}): " + ", ".join(f"{col} {info}" for col, info in fields.items())
+              for name, (grain, fields) in _SCHEMA.items()]
+    rules = """Use one PostgreSQL SELECT. All relations already respect the supplied India date scope.
+Only narrow dates when requested. Types marked ? may be NULL. NULL means unknown or absent.
 No schema prefixes, SELECT *, CTEs, subqueries, casts or writes. Use COUNT(*), COUNT(DISTINCT ...),
 SUM, AVG, MIN, MAX, ROUND, CASE, COALESCE, LIKE or ILIKE. Use ISO date literals and exclusive
 next-day bounds for timestamps. Return aggregates or named products. Never return bill or mention IDs.
 
-Sales are signed, including returns. Sum net_sale_amount directly for net revenue in INR.
-For quantities sum qty by item_unit. Count distinct bill_key for bills. Join item_code to products.code.
-Preserve exact variants, strengths and forms. Prefer item_name from sales for product rankings.
-Order by the metric DESC FETCH FIRST n ROWS WITH TIES for top n. At most 100 rows are displayed.
+Use sales for product rankings. Group by item_code and item_name, also item_unit for quantity.
+Rank by the requested metric: SUM(qty) for units, SUM(net_sale_amount) for revenue in INR,
+COUNT(DISTINCT bill_key) for bills. Include signed returns by default. Never negate them twice.
+Filter line_type only for a requested subset. Do not deduplicate lines or convert unlike packs.
+Order only by the metric DESC for highest, ASC for lowest, NULLS LAST FETCH FIRST n ROWS WITH TIES.
+Use n=1 for a single leader. Preserve ties. At most 100 rows are displayed.
+Join item_code to products.code as text, keeping leading zeros. Names are not keys.
+Use LEFT JOIN to keep missing matches. Preserve variants, strengths and forms.
 
 One product request is one medicine_mentions row WHERE mention_id = request_mention_id.
 Count these anchors with COUNT(*) or count distinct conversation_id for affected chats.
 Use requested_at for the original request. Preserve unresolved products by normalized_name.
-Group stated quantities by quantity_unit. Missing quantities are unknown. A mention may be incidental.
+Group stated quantities by quantity_unit. Never infer one pack or use strength as quantity.
 Final outcome values: available, ready, billed, fulfilled, partially_fulfilled, out_of_stock,
 delayed, cancelled, unanswered, unknown. Use outcome = 'unanswered' for unanswered requests.
 substitute_offered is boolean. Acceptance and intermediate events require dialogue.
 For demand alongside sales join requests_by_product and sales_by_product by item_code.
-Keep sales units separate. Never sum repeated request counts across units or join raw lines for totals.
+One code may have several sales units. Never sum repeated request counts or add per-item chat
+counts for distinct chats. A missing sales match (s.item_code IS NULL) differs from zero net qty.
+Unresolved names cannot establish absence of sales. No verified link connects a bill to a chat.
+Messages and mentions share conversation_id only at chat level. Joining raw rows multiplies counts.
 
 To restrict examples to chats meeting a condition, project only conversation_id without alias or LIMIT.
 This returns a chat count and restricts the next retrieval. is_from_me is true for pharmacy messages.
@@ -86,7 +127,8 @@ HAVING SUM(CASE WHEN is_from_me THEN 1 ELSE 0 END) = 0. Do not prefilter away st
 For a product or outcome filter use SELECT DISTINCT conversation_id FROM medicine_mentions with the
 appropriate conditions. For sales or ranked totals with examples return item_code and item_name,
 canonical_name, product_name or normalized_name for the next lookup."""
-    return "\n".join([rules, *tables])
+    return "\n".join([rules, *tables, "Independent syntax examples. Adapt to the requested measure and scope:",
+                      *_SQL_EXAMPLES])
 
 
 _PROJECTIONS = {
@@ -157,7 +199,7 @@ _NODES = set("""ResTarget ColumnRef String A_Star A_Const Integer Float Boolean 
 JoinExpr FuncCall A_Expr BoolExpr BooleanTest NullTest SortBy CaseExpr CaseWhen CoalesceExpr""".split())
 _FUNCTIONS = set("abs avg count sum min max round lower upper date_trunc date_part extract".split())
 _OPERATORS = set("= <> < > <= >= + - * / % ~~ !~~ ~~* !~~* BETWEEN".split()) | {"NOT BETWEEN"}
-_COLUMNS = {field for fields in _FIELDS.values() for field in fields.split(", ")}
+_COLUMNS = {field for _, fields in _SCHEMA.values() for field in fields}
 
 
 def _check(node, aliases, relations, used):
@@ -242,7 +284,7 @@ def _validated_select(query, *, assistant=False):
         if not isinstance(select, ast.SelectStmt) or not select.fromClause:
             raise ValueError
         aliases = {target.name for target in select.targetList if target.name}
-        relations = set(_FIELDS)
+        relations = set(_SCHEMA)
         used = set()
         for field in select:
             _check(getattr(select, field), aliases, relations, used)
