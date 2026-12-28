@@ -59,7 +59,7 @@ main > section + section { margin-top: 2.4rem; }
 }
 .chat-pane form, .chat-pane > p, .thread-picker { flex: none; }
 .chat-transcript, .evidence-scroll { min-height: 0; flex: 1; overflow: auto; overscroll-behavior: contain; }
-.chat-transcript { position: relative; padding: 0 .9rem; border-top: 1px solid var(--line); }
+.chat-transcript { position: relative; overflow-anchor: none; padding: 0 .9rem; border-top: 1px solid var(--line); }
 .chat-transcript:focus-visible, .evidence-scroll:focus-visible { outline-offset: -3px; }
 .empty-chat { padding-block: .85rem; }
 .live-turn { padding: .85rem 0; overflow-wrap: anywhere; }
@@ -79,7 +79,8 @@ textarea::placeholder { color: var(--muted); }
 .secondary { background: var(--paper); color: var(--ink); }
 .secondary:hover:not(:disabled), .examples summary:hover { background: var(--subtle); }
 .availability-link, .pending, .failure { font-size: .85rem; }
-.chat-pane > .pending, .chat-pane > .failure { padding: 0 .8rem .55rem; }
+.chat-pane > .failure { padding: 0 .8rem .55rem; }
+.pending + .answer-text { margin-top: .5rem; }
 .thread-picker, .path-picker { display: flex; gap: .55rem; align-items: center; flex-wrap: wrap; font-size: .85rem; }
 .thread-picker { margin: .55rem .75rem; }
 .path-picker { margin: .7rem 0; }

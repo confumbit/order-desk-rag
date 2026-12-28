@@ -205,6 +205,37 @@ test('carry resolved choices through eviction while displaying the buyer’s wor
   }
 });
 
+test('a new question appears at the top immediately even when reading older answers', async ({page}) => {
+  await ready(page);
+  let release!: () => void;
+  const hold = new Promise<void>(resolve => { release = resolve; });
+  await page.route('**/ask', async route => {
+    const {question} = route.request().postDataJSON();
+    if (question === 'Newest') await hold;
+    await route.fulfill({json: answer({answer: question === 'Newest' ? 'Latest answer' : 'Long answer. '.repeat(300)})});
+  });
+  await page.goto('/');
+  const chat = page.locator('.chat-transcript');
+  const composer = page.getByLabel('Your question');
+  await expect(page.getByText('Live questions available')).toBeVisible();
+  for (const question of ['Older', 'Previous', 'Newest']) {
+    await composer.fill(question);
+    await composer.press('Enter');
+    if (question === 'Newest') break;
+    await expect(chat.locator('.answer-text').first()).toContainText('Long answer');
+    await expect(chat.locator('.pending')).toHaveCount(0);
+    await chat.evaluate(node => { node.scrollTop = node.scrollHeight; });
+    expect(await chat.evaluate(node => node.scrollTop)).toBeGreaterThan(0);
+  }
+  await expect(chat.locator('h3')).toHaveText(['Newest', 'Previous', 'Older']);
+  await expect(chat.locator('.pending')).toBeInViewport();
+  expect(await chat.evaluate(node => node.scrollTop)).toBe(0);
+  release();
+  await expect(chat.locator('.answer-text').first()).toHaveText('Latest answer');
+  await expect(chat.locator('h3').first()).toBeInViewport();
+  expect(await chat.evaluate(node => node.scrollTop)).toBe(0);
+});
+
 test('streamed claims reset during fallback and final citations open', async ({page}) => {
   await ready(page);
   await page.addInitScript(result => {

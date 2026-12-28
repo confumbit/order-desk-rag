@@ -1,5 +1,5 @@
 import { createRoot } from 'react-dom/client';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Architecture } from './Architecture';
 import type { Path } from './Architecture';
 import { Evidence, EvidencePane } from './Evidence';
@@ -84,9 +84,13 @@ function App() {
   const [evidence, setEvidence] = useState<SelectedEvidence | null>(null);
   const thread = threads.find(t => t.id === current) ?? start;
 
-  useEffect(() => {
+  // Preserve chronological history for follow-ups. Display the newest exchange first.
+  const newestFirst = thread.turns.slice().reverse();
+  if (thread.incomplete && pending === null) newestFirst.unshift(thread.incomplete);
+
+  useLayoutEffect(() => {
     if (transcript.current) transcript.current.scrollTop = 0;
-  }, [thread.turns, thread.incomplete, !!preview]);
+  }, [current, pending, thread.turns, thread.incomplete]);
 
   useEffect(() => {
     let active = true;
@@ -242,16 +246,16 @@ function App() {
           </div>
         </form>
         <p className="disclaimer" id="disclaimer">Demo for adults in eligible regions. Free API limits may delay answers. Avoid personal or medical details.</p>
-        {pending !== null && <p className="pending" role="status">{progress || 'Waiting for an answer…'} <span aria-hidden="true">{Math.floor((elapsed - pending) / 1000)} s</span></p>}
         {failure && <p className="failure" role="alert">{message(failure)} {retryAt > elapsed && <span>{Math.ceil((retryAt - elapsed) / 1000)} s remaining.</span>} <a href="#examples">Explore saved examples</a></p>}
         <div className="chat-transcript" aria-label="Live conversation" tabIndex={0} ref={transcript}>
           {!thread.turns.length && !thread.incomplete && pending === null && !failure &&
             <p className="empty-chat">Ask a question to see the answer and its citations here.</p>}
-          {pending !== null && preview && <article className="live-turn" aria-label="Answer in progress">
+          {pending !== null && <article className="live-turn" aria-label={preview ? 'Answer in progress' : 'Question submitted'}>
             <h3>{thread.draft.trim()}</h3>
-            <div className="answer-text">{preview}</div>
+            <p className="pending" role="status">{progress || 'Waiting for an answer…'} <span aria-hidden="true">{Math.floor((elapsed - pending) / 1000)} s</span></p>
+            {preview && <div className="answer-text">{preview}</div>}
           </article>}
-          {[...thread.turns, ...(thread.incomplete ? [thread.incomplete] : [])].reverse().map((turn, i) => <article className="live-turn" key={turn.question + (thread.turns.length - i)}>
+          {newestFirst.map((turn, i) => <article className="live-turn" key={newestFirst.length - i}>
             <h3>{turn.question}</h3><Evidence result={turn.result}
               onReference={(reference, origin) => setEvidence({result: turn.result, reference, origin})}/>
             {turn.result.outcome === 'incomplete' && <p className="availability-link">Try a narrower question or <a href="#examples">explore saved examples</a>.</p>}
