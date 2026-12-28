@@ -139,13 +139,20 @@ class WebTurn:
             elif scope.get("candidate_episodes"):
                 step["detail"] = "Hybrid order retained"
         self.steps.append(step)
-        if tool != "execute_sql" or not result.get("rows"):
+        if tool == "execute_sql" and result.get("checked_names") and not result.get("comparison_rows"):
+            names = result["checked_names"]
+            self.sql = dict(summary="No sales lines were recorded for the checked products in this period.",
+                            columns=["Checked product"],
+                            rows=[[SENSITIVE.sub("[redacted]", name)] for name in names[:20]],
+                            truncated=len(names) > 20)
+            return
+        if tool != "execute_sql" or not (result.get("rows") or result.get("comparison_rows")):
             return
         keys = result.get("columns", [])
         labels = (["Matching conversations"] if scope.get("examples_restricted") else
                   result.get("display_columns", []))
         indexes = [i for i, label in enumerate(labels) if label]
-        rows = result["rows"]
+        rows = result["rows"] + result.get("comparison_rows", [])
         safe = bool(indexes) and len(labels) == len(keys) and all(
             isinstance(row, list) and len(row) == len(keys) for row in rows)
         self.sql = dict(summary=("Recorded aggregates from the scoped August snapshot."
@@ -154,6 +161,12 @@ class WebTurn:
                         rows=[[SENSITIVE.sub("[redacted]", row[i]) if isinstance(row[i], str) else row[i]
                                for i in indexes] for row in rows[:20]] if safe else [],
                         truncated=bool(result.get("truncated") or len(rows) > 20))
+        if safe and result.get("comparison_rows"):
+            self.sql["columns"].insert(0, "Scope")
+            for i, row in enumerate(self.sql["rows"]):
+                row.insert(0, "Requested" if i < len(result["rows"]) else "Comparison only")
+            if not result["rows"]:
+                self.sql["summary"] = "No sales lines matched the requested brand. Only comparisons are shown."
 
     def present(self, result, context):
         citations = result["citations"]

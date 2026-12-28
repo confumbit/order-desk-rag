@@ -14,6 +14,8 @@ import api
 from tools.gemini import Gemini, TemporaryProviderError
 from tools.quota import QuotaExceeded
 from tools.test_tools import synthetic_context
+from retrieval.medicine import MedicineResolver
+from tools.sql import _validated_select
 from web_entry import WebQuestion, WebTurn, _seal, build_app
 
 D1, D2 = date(2026, 8, 1), date(2026, 8, 2)
@@ -38,6 +40,101 @@ def stream(*fragments, complete=True):
     response = BytesIO(b"".join(b"data: " + json.dumps(e).encode() + b"\r\n\r\n" for e in events))
     response.status = 200
     return response
+
+
+class ProductSalesTests(unittest.TestCase):
+    def setUp(self):
+        self.model = Gemini()
+        self.model.trace = {}
+        self.context = synthetic_context()
+        self.context.index.medicine = MedicineResolver([
+            ("01", "Examplebrand 20MG TAB 15`S", ""),
+            ("02", "Examplebrand 40MG TAB", ""),
+            ("03", "Examplebrand Plus 20MG TAB", ""),
+            ("04", "Otherbrand 20MG TAB", ""),
+            ("05", "Otherbrand 20MG SYRUP", ""),
+            ("06", "Otherbrand 40MG TAB", ""),
+        ], [])
+        self.primary = ["01", "Examplebrand 20MG TAB", "TAB", 7, "INR 50.00"]
+        self.other = ["04", "Otherbrand 20MG TAB", "TAB", 11, "INR 60.00"]
+
+    def lookup(self, phrase, scope, rows, claims, selection=None):
+        q = WebQuestion(question=f"Sales of {phrase}?")
+        turn = WebTurn(q, Fernet(Fernet.generate_key()), "session")
+        route = plan("sql", medicines=[phrase], sales_scope=scope, brands=["Otherbrand", "Absentbrand"])
+        result = dict(rows=rows, columns=["item_code", "canonical_name", "item_unit", "qty", "net_sale_amount"],
+                      display_columns=[None, "Product", "Sales unit", "Net units", "Net sales (INR)"])
+        writing = claims if isinstance(claims, Exception) else dict(claims=claims)
+        outputs = [route] + ([selection] if selection else []) + [writing]
+        with patch.object(self.model, "_structured", side_effect=outputs) as generate, \
+                patch("api.dispatch", return_value=result) as dispatch:
+            response = api.answer(api.Question(question=q.question, start=D1, end=D2),
+                                  self.context, self.model, observe=turn.observe)
+            if dispatch.called:
+                _validated_select(dispatch.call_args.args[2]["query"], assistant=True)
+            self.payload = generate.call_args.args[0]
+            self.assertNotIn("Otherbrand", json.dumps(self.model.trace))
+            self.evidence = turn.sql
+            return response
+
+    def test_comparison_is_excluded_from_primary_synthesis(self):
+        r = self.lookup("Examplebrand", "brand", [self.primary, self.other],
+                        [dict(text="Seven units.", refs=[], sql=True)],
+                        dict(scope="brand", codes=["04", "invented"]))
+        self.assertEqual(self.payload["evidence"][0]["response"]["rows"], [self.primary])
+        self.assertEqual(self.model.comparison_codes, {"04"})
+        self.assertIn("Separate comparison", r["answer"])
+        self.assertIn("11 TAB", r["answer"])
+        self.assertEqual(self.evidence["rows"][1][0], "Comparison only")
+        self.assertEqual(self.model.trace["products"]["sql_codes"], 4)
+
+    def test_strength_blocks_broadening_and_empty_result_is_citable(self):
+        r = self.lookup("Examplebrand 20 tablets", "brand", [], [])
+        self.assertEqual(set(self.model.checked_products), {"01"})
+        self.assertEqual(self.model.trace["products"]["generated_brands"], 0)
+        self.assertIn("No sales were recorded", r["answer"])
+        self.assertIn("[SQL]", r["answer"])
+        self.assertEqual(self.evidence["columns"], ["Checked product"])
+
+    def test_unknown_brand_cannot_turn_into_other_sales(self):
+        r = self.lookup("Unknownbrand", "brand", [], [])
+        self.assertEqual(r["outcome"], "clarify")
+        self.assertEqual(r["tools"], [])
+
+    def test_ingredient_respects_form_and_strength(self):
+        r = self.lookup("Samplecompound 20mg tablets", "ingredient", [self.other],
+                        [dict(text="Eleven units.", refs=[], sql=True)],
+                        dict(scope="ingredient", codes=["04", "05", "06", "unknown"]))
+        self.assertEqual(set(self.model.checked_products), {"04"})
+        self.assertIn("possible matches", r["answer"])
+        self.assertEqual(r["outcome"], "answered")
+
+    def test_disagreement_prevents_expansion(self):
+        self.lookup("Examplebrand", "ingredient", [], [], dict(scope="brand", codes=["04"]))
+        self.assertFalse(self.model.comparison_codes)
+        self.assertNotIn("04", self.model.checked_products)
+
+    def test_writer_outage_keeps_verified_products_separate(self):
+        r = self.lookup("Examplebrand", "brand", [self.primary, self.other],
+                        TemporaryProviderError("offline"), dict(scope="brand", codes=["04"]))
+        main, comparison = r["answer"].split("Separate comparison")
+        self.assertIn("7 TAB", main)
+        self.assertNotIn("Otherbrand", main)
+        self.assertIn("11 TAB", comparison)
+        self.assertEqual(r["answer"].count("[SQL]"), 2)
+        self.assertTrue(self.model.trace["writer_unavailable"])
+
+    def test_comparison_does_not_mask_zero_primary_sales(self):
+        r = self.lookup("Examplebrand", "brand", [self.other], [], dict(scope="brand", codes=["04"]))
+        self.assertIn("No sales were recorded", r["answer"])
+        self.assertIn("Comparison only", self.evidence["rows"][0])
+        self.assertEqual(self.payload["evidence"][0]["response"]["rows"], [])
+
+    def test_specific_product_ignores_suggested_brands(self):
+        r = self.lookup("Examplebrand 20mg", "specific", [self.primary], [])
+        self.assertEqual(set(self.model.checked_products), {"01"})
+        self.assertFalse(self.model.comparison_codes)
+        self.assertNotIn("Otherbrand", r["answer"])
 
 
 class StreamingTests(unittest.TestCase):

@@ -178,12 +178,17 @@ def answer(request, context, model, *, recent=(), prior_examples=(), observe=Non
                 step.update(query_shape(args.get("query")))
         started = monotonic()
         result = dispatch(context, name, args, sql_terms=sql_terms, expansions=expansions)
+        row_count = len(result.get("rows", []))
+        verified_lookup = (name == "execute_sql" and isinstance(model, GeminiEngine)
+                           and bool(model.checked_products))
+        if verified_lookup and "error" not in result:
+            result = model.product_result(result)
         if trace is not None:
             step.update(ms=round((monotonic() - started) * 1000), truncated=bool(result.get("truncated")))
             if "error" in result:
                 trace["reason"] = result["error"]
             elif name == "execute_sql":
-                step["rows"] = len(result["rows"])
+                step["rows"] = row_count
                 step["all_null"] = bool(result["rows"]) and all(
                     value is None for row in result["rows"] for value in row)
             else:
@@ -210,11 +215,18 @@ def answer(request, context, model, *, recent=(), prior_examples=(), observe=Non
                     sql_terms.update(row[i] for row in result["rows"] if isinstance(row[i], str))
         if result.get("truncated"):
             warnings.append("The SQL result was truncated.")
-        if not sql_used and not references and (result.get("examples") == [] or result.get("rows") == []):
+        if (name == "execute_sql" and not verified_lookup and
+                (result.get("rows") == [] or (result.get("rows") and all(
+                    value is None for row in result["rows"] for value in row)))):
             if trace is not None:
-                trace["reason"] = "empty_sql" if name == "execute_sql" else "empty_search"
+                trace["reason"] = "empty_sql"
+            return response("No records matched this lookup. I couldn't verify a zero total. "
+                            "Try a more specific product name or a different date range.")
+        if not sql_used and not references and result.get("examples") == []:
+            if trace is not None:
+                trace["reason"] = "empty_search"
             return response("No supporting evidence was found in the reviewed scope.")
-        sql_used |= name == "execute_sql" and bool(result.get("rows"))
+        sql_used |= name == "execute_sql" and (bool(result.get("rows")) or verified_lookup)
         reply = dict(name=name, response=_evidence(result, references, aliases))
         if action.get("id"):
             reply["id"] = action["id"]

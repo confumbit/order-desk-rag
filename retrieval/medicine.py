@@ -283,6 +283,31 @@ class MedicineResolver:
             i = max(end, tail_end)
         return mentions
 
+    def sales_candidates(self, phrase: str, *, source: str = "", family=False) -> set[str]:
+        """Use literal catalogue stems for sales, never fuzzy corrections or chat aliases."""
+        tokens = self._normalized_tokens(re.sub(r"['’]s\b", "", phrase, flags=re.I))
+        name = _parse(tokens)
+        if not name.stem:
+            return set()
+        # Suggestions supply brand names only. Strength and form come from the buyer.
+        original = self._normalized_tokens(source) if source else tokens
+        strength = _strength(tuple(t for t in original if t not in _FORM_KIND))
+        forms = {_FORM_KIND[t] for t in original if t in _FORM_KIND}
+        matches = set()
+        for code, product in self._products:
+            if (product.stem[:1] if family else product.stem) != name.stem:
+                continue
+            if forms and forms != {product.form}:
+                continue
+            if strength:
+                # Some catalogue entries put the strength after the dosage form.
+                label = self._normalized_tokens(self.catalogue[code])
+                amounts = _strength(tuple(t for t in label if t not in _FORM_KIND))
+                if not _compatible(strength, product.strength or amounts):
+                    continue
+            matches.add(code)
+        return matches
+
     def resolve(self, query: str) -> dict:
         mentions = self._query_mentions(query)
         codes: set[str] = set()

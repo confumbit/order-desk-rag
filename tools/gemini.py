@@ -116,6 +116,28 @@ for search and combined. Provide limit only for an explicit number of examples."
 NO_STAFF_REPLY = ("SELECT conversation_id FROM messages GROUP BY conversation_id "
                   "HAVING SUM(CASE WHEN is_from_me THEN 1 ELSE 0 END) = 0")
 
+PRODUCT_PLAN = """Classify sales_scope for a retail pharmacy in Hyderabad, India.
+Use other except for SQL-only period totals of named products (net units or net revenue,
+including ordinary 'how much does this store sell' questions). Exclude rankings, returns alone,
+extra filters, bills, trends, time breakdowns, requests and dialogue. Copy each requested
+product with strength and form verbatim into medicines. Drop possessive endings.
+For these totals choose:
+specific = exact product, explicitly restricted name, multiple products, or named brand with
+strength, form or variant. No alternatives. Respect restrictions carried over from earlier turns.
+ingredient = a generic active ingredient rather than a trade name. Retain any strength or form.
+brand = one broad brand family without restrictions. The brand alone is the primary answer.
+If ambiguous, clarify. Never treat a trade name as the name of an ingredient.
+Only for ingredient or brand, suggest up to eight distinct common local brand names in brands
+using Indian market knowledge. Give bare brand names without invented doses or dosage forms.
+For brand, proactively include other brands for a short separate sales comparison even when
+the buyer asks only for the brand's sales. Base this on the standard single-ingredient version
+if known, ignoring combination extensions. Never include the requested brand in brands.
+These suggestions belong only in brands, separate from verbatim medicines and chat expansions.
+Avoid combinations and uncertain matches. For specific and other return brands=[]."""
+
+BRAND_NOTE = ("These are possible matches. The catalogue does not verify ingredients "
+              "and other brands may be missing.")
+
 FINAL = """Answer the original question now with the available evidence and required citations.
 No more lookups. State which parts remain uncertain. Do not fill gaps with assumptions."""
 
@@ -254,6 +276,10 @@ class Gemini:
         self.progress = None
         self.preview = None
         self.trace = None
+        self.checked_products = {}
+        self.ingredient_lookup = False
+        self.comparison_codes = set()
+        self.comparisons = []
 
     def _notify(self, event):
         if event in ("routing", "sql", "search", "reranking", "writing"):
@@ -489,8 +515,11 @@ class Gemini:
                       no_staff_reply=dict(type="BOOLEAN"), medicines=dict(**strings, maxItems=5),
                       expansions=dict(**strings, maxItems=4), limit=dict(type="INTEGER", minimum=1, maximum=50))
         question = request["question"]
-        instructions = "\n".join((ROUTER_SCOPE, ROUTING, PLAN, EXPANSION))
-        required = ["clarification", "route", "no_staff_reply", "medicines", "expansions"]
+        fields.update(sales_scope=dict(type="STRING", enum=["specific", "brand", "ingredient", "other"]),
+                      brands=dict(**strings, maxItems=8))
+        instructions = "\n".join((ROUTER_SCOPE, ROUTING, PLAN, EXPANSION, PRODUCT_PLAN))
+        required = ["clarification", "route", "no_staff_reply", "medicines", "expansions",
+                    "sales_scope", "brands"]
         if request.get("recent_turns"):
             request = {"recent_turns": request["recent_turns"], **request}
             fields = dict(intent=dict(type="STRING", enum=["standalone", "follow_up", "ambiguous"]),
@@ -585,7 +614,92 @@ route, probes and verbatim medicine phrases for the effective question.
     def prior_example(self):
         return (self.plan or {}).get("previous")
 
+    def _product_sql(self, request):
+        """The model selects plausible variants. Only catalogue keys can enter the fixed query."""
+        names = self.plan["medicines"]
+        scope = self.plan["sales_scope"]
+        if len(names) != 1 or re.search(r"\b(only|exact|exactly|just this|no alternatives)\b",
+                                        request["question"], re.I):
+            scope = "specific"
+        if scope == "brand" and re.search(r"\d|\b(tab(s|lets?)?|capsules?|syrup|drops?|injection|cream)\b",
+                                           names[0], re.I):
+            scope = "specific"
+        self.ingredient_lookup = scope == "ingredient"
+        brands = []
+        if scope in ("ingredient", "brand"):
+            brands = list(dict.fromkeys(b.strip() for b in self.plan.get("brands", [])[:8]
+                                        if isinstance(b, str) and 1 <= len(b.strip()) <= 80))
+        direct = [self.medicine.sales_candidates(n, family=scope == "brand") for n in names]
+        inferred = [self.medicine.sales_candidates(b, source=names[0]) for b in brands]
+        primary = set().union(*direct)
+        candidates = set().union(*inferred) - primary
+        stats = dict(scope=scope, generated_brands=len(brands), matched_brands=sum(map(bool, inferred)),
+                     direct_codes=len(primary), candidate_codes=len(primary | candidates), sql_codes=0)
+        if self.trace is not None:
+            self.trace["products"] = stats
+        if not names or len(primary) > 80 or (not self.ingredient_lookup and not all(direct)):
+            stats["reason"] = "too_broad" if len(primary) > 80 else "unresolved"
+            return None
+        if candidates and len(primary) < 80:
+            candidates = set(sorted(candidates)[:80 - len(primary)])
+            catalogue = {code: self.medicine.catalogue[code] for code in sorted(candidates)}
+            selected = self._structured(dict(request=request, requested_name=names[0], candidates=catalogue),
+                """Independently classify the buyer's question. Choose ingredient for a generic
+ingredient, brand for an unrestricted trade name, specific for any exact brand variant,
+strength-specific brand, restriction or uncertainty. For specific return no codes.
+For brand, the requested brand is already handled separately. Use your knowledge of its
+standard single-ingredient formulation in Hyderabad, India to select OTHER brands for a
+separate sales comparison even if the buyer asked only for a total. For ingredient, select
+matching brands of that ingredient. Copy exact candidate keys as strings.
+Check actual product names. Exclude combinations, unrelated extensions and uncertain matches.
+Respect explicit strength and form. Include all plausible variants unless narrowed.
+This is tentative sales comparison only. Never recommend treatment or substitution.""",
+                dict(scope=dict(type="STRING", enum=["ingredient", "brand", "specific"]),
+                     codes=dict(type="ARRAY", items=dict(type="STRING"), maxItems=80)), ["scope", "codes"])
+            if selected["scope"] != scope:
+                candidates.clear()
+                stats["expansion_skipped"] = "scope_disagreement"
+            else:
+                candidates.intersection_update(selected["codes"])
+        else:
+            candidates.clear()
+        if self.ingredient_lookup:
+            primary.update(candidates)
+        else:
+            self.comparison_codes = candidates
+        codes = primary | self.comparison_codes
+        if not codes or not all(re.fullmatch(r"[a-zA-Z0-9_-]{1,32}", code) for code in codes):
+            stats["reason"] = "no_safe_selection"
+            return None
+        self.checked_products = {code: self.medicine.catalogue[code] for code in sorted(primary)}
+        stats.update(sql_codes=len(codes), comparison_codes=len(self.comparison_codes))
+        keys = ", ".join(f"'{code}'" for code in sorted(codes))
+        return ("SELECT s.item_code, p.canonical_name, s.item_unit, s.qty, s.net_sale_amount "
+                "FROM sales_by_product s LEFT JOIN products p ON p.code = s.item_code "
+                f"WHERE s.item_code IN ({keys}) ORDER BY s.net_sale_amount DESC NULLS LAST")
+
+    def product_result(self, result):
+        """Keep comparison figures out of answer synthesis and the primary product total."""
+        if result.get("truncated"):
+            return {"error": "query_rejected"}
+        primary, comparisons = [], []
+        for row in result["rows"]:
+            code, name, unit, qty, amount = row
+            if code in self.checked_products:
+                primary.append([code, name or self.checked_products[code], unit, qty, amount])
+            elif code in self.comparison_codes and qty > 0:
+                comparisons.append([code, name or self.medicine.catalogue[code], unit, qty, amount])
+        self.comparisons = comparisons[:3]
+        if self.trace is not None:
+            self.trace["products"].update(primary_rows=len(primary), comparison_rows=len(comparisons),
+                                          comparison_shown=len(self.comparisons))
+        return dict(result, rows=primary, comparison_rows=self.comparisons,
+                    checked_names=[] if primary else list(self.checked_products.values()))
+
     def _sql(self, request):
+        if (self.plan.get("sales_scope") in ("specific", "brand", "ingredient")
+                and self.plan["route"] == "sql" and self.medicine):
+            return self._product_sql(request)
         if self.plan["route"] == "combined" and self.plan["no_staff_reply"]:
             return NO_STAFF_REPLY
         candidates = {}
@@ -636,7 +750,11 @@ Prefer the plain tablet when specified without a release modifier. Do not infer 
             request.update(start=bounds[0].isoformat(), end=bounds[1].isoformat())
         if not evidence and self.plan["route"] in ("combined", "sql"):
             self._notify("sql")
-            return action("execute_sql", query=self._sql(request))
+            query = self._sql(request)
+            if query is None:
+                return answer("CLARIFY: I couldn't narrow the catalogue to a reliable product match. "
+                              "Which brand, strength or form should I check?")
+            return action("execute_sql", query=query)
 
         if not final and (not evidence or self.plan["route"] == "combined"):
             args = dict(medicine_phrases=self.plan["medicines"], expansions=self.plan["expansions"])
@@ -726,6 +844,18 @@ Do not repeat the gap in text or speculate beyond the cited exchange."""
         payload = dict(request=request, executed_sql=queries, evidence=evidence)
         if queries:
             payload["definitions"] = " ".join(sql_definitions(q) for q in queries)
+        if self.checked_products:
+            if not evidence[0]["response"]["rows"]:
+                payload["checked_products"] = list(self.checked_products.values())
+            instructions += """
+Report only sales recorded for the checked products. Show each sold variant separately with
+its recorded unit. Do not combine unlike quantities. No rows means no recorded sales lines
+for those checked products during the period. Say so explicitly, naming the products when
+brief, and set sql true. A zero net quantity with rows may include sales and returns."""
+            if self.ingredient_lookup:
+                instructions += """
+The application prefixes a coverage caveat. State the reporting period and actual product sales
+only. Do not label products with an ingredient or infer a comprehensive total. No medical advice."""
 
         def render(c, rejected=None):
             def reject(reason):
@@ -758,17 +888,46 @@ Do not repeat the gap in text or speculate beyond the cited exchange."""
                 return reject("internal_text")
             return " ".join([prose, *dict.fromkeys(refs)])
 
+        first_preview = True
+
         def preview(c):
+            nonlocal first_preview
             line = render(c)
             if line and (c["sql"] or c["refs"]):
+                if self.ingredient_lookup and first_preview:
+                    line = BRAND_NOTE + " " + line
+                first_preview = False
                 self.preview(line)
 
         self._notify("writing")
-        result = self._structured(payload, instructions, dict(claims=dict(type="ARRAY", items=claim)),
-                                  ["claims"], on_claim=preview if self.preview else None)
+        try:
+            result = self._structured(payload, instructions, dict(claims=dict(type="ARRAY", items=claim)),
+                                      ["claims"], on_claim=preview if self.preview else None)
+        except TemporaryProviderError:
+            if not self.checked_products:
+                raise
+            result = {"claims": []}
+            if self.trace is not None:
+                self.trace["writer_unavailable"] = True
         lines = [coverage] if coverage else []
         rejected = {}
         lines.extend(line for c in result["claims"] if (line := render(c, rejected)))
+        if self.checked_products and not any("[SQL]" in line for line in lines):
+            period = f"{request['start']} through {request['end']}"
+            rows = evidence[0]["response"]["rows"]
+            lines = [f"{period} — {name}: {qty:g} {unit or 'recorded units'}, {amount} net sales. [SQL]"
+                     for _, name, unit, qty, amount in rows]
+            if not rows:
+                lines.append(f"No sales were recorded for the checked products from {period}. [SQL]")
+            if self.trace is not None:
+                self.trace["product_summary_fallback"] = True
+        if self.ingredient_lookup and lines:
+            lines[0] = BRAND_NOTE + " " + lines[0]
+        if self.comparisons and lines:
+            lines.append("Separate comparison — possible same-ingredient products, excluded from the "
+                         "figures above. Ingredients are unverified.")
+            for _, name, unit, qty, amount in self.comparisons:
+                lines.append(f"{name} — {qty:g} {unit or 'recorded units'}, {amount} net sales. [SQL]")
         if self.trace is not None:
             self.trace.update(claims=len(result["claims"]), rejected=rejected, lines=len(lines))
         return answer("\n".join(lines) or "NO_EVIDENCE")

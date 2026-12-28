@@ -206,7 +206,7 @@ class ApiTests(unittest.TestCase):
     def test_missing_evidence_and_invalid_citations(self):
         sql = call("execute_sql", query="SELECT 7")
         with patch("tools.execute_sql", return_value={"rows": []}):
-            self.assertIn("No supporting evidence", self.ask(sql).json()["answer"])
+            self.assertIn("No records matched", self.ask(sql).json()["answer"])
         with patch("tools.execute_sql", return_value={"rows": [{"total": 7}]}):
             self.assertIn("couldn't verify", self.ask(sql, say("Invented [99]")).json()["answer"])
         body = self.ask(call("retrieve_conversations", query="Sample"), say("No citation")).json()
